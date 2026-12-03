@@ -81,6 +81,11 @@ async def run_setup(commands: list[str], cwd: Path) -> list[str]:
     return failures
 
 
+def unlink_note(links: list[str], command: str) -> str:
+    """What the task log says when dependency_link_hook swapped out shared node_modules."""
+    return f"Replaced the shared {', '.join(links)} with the worktree's own before `{command[:200]}`"
+
+
 def dependency_link_hook(worktree: Path, on_unlink: Callable[[list[str], str], Awaitable[None]]) -> HookMatcher:
     """Before a Bash command that would install into or delete node_modules, remove the shared links.
 

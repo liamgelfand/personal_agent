@@ -1,12 +1,10 @@
 import { ExternalLink, GitBranch, GitMerge, X } from 'lucide-react'
 import { useState } from 'react'
 import { api } from '../api'
+import { openExternal, openUrl, reserveTab } from '../links'
 import { tabId, useApp } from '../store'
-import { taskNotices } from '../taskNotices'
+import { ACTIVE_STATUSES, useTaskNotices } from '../tasks'
 import type { Task, TaskStatus } from '../types'
-import { openExternal, openUrl, reserveTab } from './ExternalLink'
-
-export const ACTIVE_STATUSES = new Set<TaskStatus>(['queued', 'implementing', 'reviewing', 'fixing'])
 
 export function StatusDot({ status }: { status: TaskStatus }) {
   const tone = ACTIVE_STATUSES.has(status) ? 'live'
@@ -18,13 +16,6 @@ export function StatusDot({ status }: { status: TaskStatus }) {
       {status}
     </span>
   )
-}
-
-// Finished tasks (any repo) that still need a look, until dismissed. The Tasks tab shows their count.
-export function useTaskNotices() {
-  const tasks = useApp((s) => s.tasks)
-  const dismissed = useApp((s) => s.dismissedTasks)
-  return taskNotices(tasks, dismissed)
 }
 
 function TaskNotices() {

@@ -487,20 +487,20 @@ async def test_restored_checkpoints_are_reported(tmp_path, repo):
 def test_open_url_accepts_web_links_only(monkeypatch):
     from fastapi import HTTPException
 
-    from personal_agent import server
+    from personal_agent.routes import access
 
     local = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={})
     phone = SimpleNamespace(client=SimpleNamespace(host="100.64.0.5"), headers={})
     opened = []
-    monkeypatch.setattr(server.launcher, "open_in_browser", opened.append)
-    assert server.open_url(server.OpenUrl(url="https://example.com/a?b=1"), local) == {"ok": True}
-    assert server.open_url(server.OpenUrl(url="HTTP://example.com"), local)
+    monkeypatch.setattr(access.launcher, "open_in_browser", opened.append)
+    assert access.open_url(access.OpenUrl(url="https://example.com/a?b=1"), local) == {"ok": True}
+    assert access.open_url(access.OpenUrl(url="HTTP://example.com"), local)
     for url in ("javascript:alert(1)", "file:///C:/Windows/win.ini", "ms-settings:", "http:no-host", "/relative", ""):
         with pytest.raises(HTTPException) as exc:
-            server.open_url(server.OpenUrl(url=url), local)
+            access.open_url(access.OpenUrl(url=url), local)
         assert exc.value.status_code == 400, url
     with pytest.raises(HTTPException) as exc:  # a phone must not open tabs on this computer
-        server.open_url(server.OpenUrl(url="https://example.com"), phone)
+        access.open_url(access.OpenUrl(url="https://example.com"), phone)
     assert exc.value.status_code == 403
     assert opened == ["https://example.com/a?b=1", "HTTP://example.com"]
 
@@ -509,9 +509,10 @@ def test_open_url_rejects_cross_origin_posts(monkeypatch):
     from fastapi.testclient import TestClient
 
     from personal_agent import server
+    from personal_agent.routes import access
 
     opened = []
-    monkeypatch.setattr(server.launcher, "open_in_browser", opened.append)
+    monkeypatch.setattr(access.launcher, "open_in_browser", opened.append)
     client = TestClient(server.app, client=("127.0.0.1", 50000))
     host = "127.0.0.1:8000"  # an allowed host, so only the Origin decides
     response = client.post("/api/open-url", json={"url": "https://example.com"},
@@ -802,22 +803,23 @@ async def test_edit_a_stopped_message(chat, monkeypatch):
 async def test_edit_rejects_busy_conversation(chat, monkeypatch):
     from fastapi import HTTPException
 
-    from personal_agent import server
+    from personal_agent import services
+    from personal_agent.routes import conversations
 
     manager, store, agent, conv_id = chat
     await say(manager, conv_id, "first")
-    monkeypatch.setattr(server, "store", store)
-    monkeypatch.setattr(server, "chats", manager)
+    monkeypatch.setattr(services, "store", store)
+    monkeypatch.setattr(services, "chats", manager)
     manager.running[conv_id] = asyncio.get_running_loop().create_future()  # a turn in progress
     with pytest.raises(ValueError):
         manager.edit(conv_id, 0, "x")
     with pytest.raises(HTTPException) as exc:
-        await server.edit_message(conv_id, server.EditMessage(index=0, text="x"))
+        await conversations.edit_message(conv_id, conversations.EditMessage(index=0, text="x"))
     assert exc.value.status_code == 409
     manager.running.pop(conv_id)
     for index, text in ((5, "x"), (-1, "x"), (0, "  ")):
         with pytest.raises(HTTPException) as exc:
-            await server.edit_message(conv_id, server.EditMessage(index=index, text=text))
+            await conversations.edit_message(conv_id, conversations.EditMessage(index=index, text=text))
         assert exc.value.status_code == 400
     assert transcript(store, conv_id) == [("user", "first"), ("text", "reply 1")]  # nothing was removed
     assert store.conversation(conv_id)["session_id"] == "s1"
@@ -1110,7 +1112,7 @@ async def test_implementer_ending_without_a_result_is_an_error(tmp_path, monkeyp
 def test_shutdown_signal_flags_tasks_before_uvicorn_handles_it():
     import signal
 
-    from personal_agent import server
+    from personal_agent import server, services
 
     seen = []
     saved = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
@@ -1119,9 +1121,9 @@ def test_shutdown_signal_flags_tasks_before_uvicorn_handles_it():
             signal.signal(sig, lambda signum, frame: seen.append(signum))  # stands in for uvicorn's handler
         server.flag_shutdown_on_signals()
         signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
-        assert server.tasks.shutting_down and seen == [signal.SIGINT]
+        assert services.tasks.shutting_down and seen == [signal.SIGINT]
     finally:
-        server.tasks.shutting_down = False
+        services.tasks.shutting_down = False
         for sig, handler in saved.items():
             signal.signal(sig, handler)
 
@@ -1130,7 +1132,8 @@ def test_shutdown_signal_flags_tasks_before_uvicorn_handles_it():
 async def test_admin_exit_ends_task_pipelines_first(monkeypatch, endpoint):
     import asyncio
 
-    from personal_agent import server
+    from personal_agent import services
+    from personal_agent.routes import admin as admin_routes
 
     order = []
 
@@ -1143,16 +1146,16 @@ async def test_admin_exit_ends_task_pipelines_first(monkeypatch, endpoint):
     async def exit_soon():
         order.append("exit scheduled")
 
-    monkeypatch.setattr(server.admin, "shutdown", exit_soon)
-    monkeypatch.setattr(server.admin, "restart", exit_soon)
+    monkeypatch.setattr(services.admin, "shutdown", exit_soon)
+    monkeypatch.setattr(services.admin, "restart", exit_soon)
     monkeypatch.setenv("PA_SUPERVISED", "1")
-    monkeypatch.setattr(server.tasks, "running", {"t": asyncio.create_task(pipeline())})
+    monkeypatch.setattr(services.tasks, "running", {"t": asyncio.create_task(pipeline())})
     try:
         await asyncio.sleep(0)
-        await getattr(server, endpoint)(force=True)
+        await getattr(admin_routes, endpoint)(force=True)
         assert order == ["pipeline ended", "exit scheduled"]
     finally:
-        server.tasks.shutting_down = False
+        services.tasks.shutting_down = False
 
 
 # workspace: every project folder, no per-chat repo
@@ -1287,10 +1290,11 @@ async def test_chat_is_retitled_when_it_starts_working_in_a_project(chat, repo):
 
 
 def test_renaming_a_chat_locks_its_title(tmp_path, monkeypatch):
-    from personal_agent import server
+    from personal_agent import services
+    from personal_agent.routes import conversations
 
     store = Store(tmp_path / "t.db")
-    monkeypatch.setattr(server, "store", store)
+    monkeypatch.setattr(services, "store", store)
     conv = store.create_conversation(None)
-    asyncio.run(server.patch_conversation(conv["id"], server.ConversationPatch(title="My name")))
+    asyncio.run(conversations.patch_conversation(conv["id"], conversations.ConversationPatch(title="My name")))
     assert store.conversation(conv["id"])["title_locked"] == 1

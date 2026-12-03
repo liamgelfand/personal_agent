@@ -292,22 +292,12 @@ def rename_entry(ws: Workspace, rel: str, new_rel: str) -> None:
         raise WorkspaceError(f"could not rename {rel}: {exc.strerror or exc}") from exc
 
 
-def _is_junction(path: Path) -> bool:
-    """A Windows directory junction, which is_symlink() misses and rmtree refuses."""
-    if os.name != "nt" or path.is_symlink():
-        return False
-    try:
-        return bool(path.lstat().st_file_attributes & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
-    except (OSError, AttributeError):
-        return False
-
-
 def delete_entry(ws: Workspace, rel: str) -> None:
     """Delete a file, symlink, or directory with everything in it."""
     ws.require_write()
     path = _entry(ws, rel)
     try:
-        if _is_junction(path):
+        if gitops.is_junction(path):
             path.rmdir()  # remove the link, not what it points to
         elif path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)

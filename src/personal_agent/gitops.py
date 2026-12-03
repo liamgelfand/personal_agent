@@ -238,6 +238,11 @@ def is_link(path: Path) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+def is_junction(path: Path) -> bool:
+    """A Windows directory junction: a link that is_symlink() misses and rmtree refuses."""
+    return is_link(path) and not path.is_symlink()
+
+
 def package_dirs(root: Path) -> list[Path]:
     """The root and its direct subfolders that hold a package.json (not following links)."""
     subdirs = sorted(d for d in root.iterdir() if d.is_dir() and not is_link(d)) if root.is_dir() else []

@@ -11,7 +11,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react'
 import { EDITOR_FONT, prefersDark } from '../monaco'
 import { MAX_TERMINALS, useApp } from '../store'
 import type { TerminalRef } from '../store'
-import { openUrl } from './ExternalLink'
+import { openUrl } from '../links'
 
 const MIN_HEIGHT = 80
 

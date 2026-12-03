@@ -159,7 +159,11 @@ offers to rebuild the UI and restart the server.
 ```
 agents/*.md                 specialist prompts (also usable by plain Claude Code: copy to ~/.claude/agents/)
 src/personal_agent/
-  server.py                 FastAPI routes, sign-in, and the WebSocket
+  server.py                 the FastAPI app: request checks, startup/shutdown, error handling
+  services.py               the shared long-lived parts (config, store, bus, managers) routes use
+  security.py               same-origin, loopback-host, proxy and sign-in checks
+  routes/                   HTTP and WebSocket routes, one module per area
+  procs.py                  running git / gh / claude with a deadline
   chat.py                   conversations: orchestrator turns, modes, @mentions, start_task tool
   tasks.py                  task pipeline in git worktrees, merge, pull requests
   review.py                 structured reviewer run

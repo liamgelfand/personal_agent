@@ -9,7 +9,7 @@ from claude_agent_sdk import ClaudeAgentOptions
 
 from . import gitops
 from .agents import load_agent
-from .bootstrap import dependency_link_hook, environment_section
+from .bootstrap import dependency_link_hook, environment_section, unlink_note
 from .bus import Bus
 from .config import Config
 from .guards import ApprovalPolicy, guard_hook
@@ -94,8 +94,8 @@ async def review_workspace(
         prompt = TASK_REVIEW_PROMPT.format(base=task["base_sha"])
 
         async def unlinked(links: list[str], command: str) -> None:
-            text = f"Replaced the shared {', '.join(links)} with the worktree's own before `{command[:200]}`"
-            store.add_event({"type": "text", "agent": "pipeline", "text": text}, task_id=ws.task_id)
+            note = {"type": "text", "agent": "pipeline", "text": unlink_note(links, command)}
+            store.add_event(note, task_id=ws.task_id)
 
         hooks.append(dependency_link_hook(ws.path, unlinked))
     options = ClaudeAgentOptions(

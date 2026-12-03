@@ -106,7 +106,8 @@ def test_prune_drops_orphaned_checkpoints_and_folders(tmp_path, checkpoints):
 
 async def test_deleting_a_running_chat_leaves_no_rows_behind(tmp_path, monkeypatch, checkpoints):
     from personal_agent import chat as chat_module
-    from personal_agent import server
+    from personal_agent import services
+    from personal_agent.routes import conversations
     from personal_agent.bus import Bus
     from personal_agent.config import Config
 
@@ -120,14 +121,14 @@ async def test_deleting_a_running_chat_leaves_no_rows_behind(tmp_path, monkeypat
 
     monkeypatch.setattr(chat_module, "run_agent", hanging_agent)
     chats = chat_module.ChatManager(Config(workspace=tmp_path), store, Bus(), None, manager)
-    monkeypatch.setattr(server, "store", store)
-    monkeypatch.setattr(server, "chats", chats)
-    monkeypatch.setattr(server, "checkpoints", manager)
+    monkeypatch.setattr(services, "store", store)
+    monkeypatch.setattr(services, "chats", chats)
+    monkeypatch.setattr(services, "checkpoints", manager)
     conv = store.create_conversation(None)["id"]
     assert chats.start(conv, "hello")
     await started.wait()
 
-    await server.delete_conversation(conv)
+    await conversations.delete_conversation(conv)
     assert store.conversation(conv) is None and conv not in chats.running
     assert store.db.execute("SELECT COUNT(*) FROM events WHERE conversation_id = ?", (conv,)).fetchone()[0] == 0
 
@@ -154,3 +155,33 @@ async def test_recover_retires_finished_tasks_without_a_worktree(tmp_path):
     }
     assert store.task("ghost")["error"] == "the worktree no longer exists"
     assert {t["id"] for t in store.tasks()} == {"kept", "merged"}  # discarded tasks are not listed
+
+
+# event fan-out
+
+async def test_a_stalled_client_does_not_hold_up_the_others(monkeypatch):
+    import time
+
+    from personal_agent import bus as bus_module
+
+    class Client:
+        def __init__(self, delay: float):
+            self.delay, self.got, self.closed = delay, [], False
+
+        async def send_json(self, event):
+            await asyncio.sleep(self.delay)
+            self.got.append(event)
+
+        async def close(self, code=1000):
+            self.closed = True
+
+    monkeypatch.setattr(bus_module, "SEND_TIMEOUT_S", 0.2)
+    bus = bus_module.Bus()
+    fast, stalled = Client(0), Client(60)
+    bus.clients = {fast, stalled}
+
+    started = time.monotonic()
+    await bus.publish({"type": "x"})
+    assert time.monotonic() - started < 2
+    assert fast.got == [{"type": "x"}] and fast in bus.clients
+    assert stalled not in bus.clients and stalled.closed  # closed, so it reconnects and resyncs

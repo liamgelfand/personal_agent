@@ -11,7 +11,8 @@ import { beforeUserMessage } from '../socket'
 import { tabId, useApp } from '../store'
 import type { AgentEvent } from '../types'
 import { FindingRow } from './ChangesPanel'
-import { ExternalLink, markdownComponents } from './ExternalLink'
+import { markdownComponents } from '../markdown'
+import { ExternalLink } from './ExternalLink'
 
 type ToolEvent = Extract<AgentEvent, { type: 'tool' }>
 

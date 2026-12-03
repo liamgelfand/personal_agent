@@ -56,13 +56,13 @@ def test_binary_and_large_files_have_no_version(ws, tmp_path):
 def test_conflict_is_http_409(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
-    from personal_agent import server
+    from personal_agent import server, services
     from personal_agent.config import Config
     from personal_agent.store import Store
 
     (tmp_path / "a.py").write_bytes(b"one\n")
-    monkeypatch.setattr(server, "config", Config(repos=[Repo(name="r", path=tmp_path, access=Access.WRITE)]))
-    monkeypatch.setattr(server, "store", Store(tmp_path / "t.db"))
+    monkeypatch.setattr(services, "config", Config(repos=[Repo(name="r", path=tmp_path, access=Access.WRITE)]))
+    monkeypatch.setattr(services, "store", Store(tmp_path / "t.db"))
     # Not a context manager: the app's startup (task recovery, the file watcher) is not needed here.
     client = TestClient(server.app, base_url="http://127.0.0.1:8765")
     url = "/api/fs/file?repo=r&path=a.py"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import uuid
 from typing import Any
 
@@ -12,6 +13,7 @@ from .guards import Approver, Decision, approval_detail
 from .notify import Notifier
 
 APPROVAL_TIMEOUT_S = 600
+SEND_TIMEOUT_S = 5  # a client that takes longer to accept an event is dropped
 
 
 class Bus:
@@ -22,11 +24,19 @@ class Bus:
         self.rate_limits: dict[str, Any] = {}
 
     async def publish(self, event: dict[str, Any]) -> None:
-        for ws in list(self.clients):
-            try:
-                await ws.send_json(event)
-            except Exception:
-                self.clients.discard(ws)
+        """Send `event` to every connected client at once, so a slow one (a phone on a bad network)
+        never holds up the others, or the agent that published it."""
+        await asyncio.gather(*(self._send(ws, event) for ws in list(self.clients)))
+
+    async def _send(self, ws: WebSocket, event: dict[str, Any]) -> None:
+        try:
+            await asyncio.wait_for(ws.send_json(event), SEND_TIMEOUT_S)
+        except Exception:
+            # Stalled or gone. Close it, so a client that is still there reconnects and resyncs
+            # rather than silently missing events from now on.
+            self.clients.discard(ws)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(ws.close(code=1011), SEND_TIMEOUT_S)
 
     async def connect(self, ws: WebSocket) -> None:
         self.clients.add(ws)

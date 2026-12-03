@@ -224,10 +224,10 @@ def test_entries_respect_read_only_access(repo):
 def test_fs_entry_endpoints(repo, monkeypatch):
     from fastapi.testclient import TestClient
 
-    from personal_agent import server
+    from personal_agent import server, services
     from personal_agent.config import Config
 
-    monkeypatch.setattr(server, "config", Config(repos=[
+    monkeypatch.setattr(services, "config", Config(repos=[
         Repo(name="r", path=repo.resolve(), access=Access.WRITE),
         Repo(name="ro", path=repo.resolve(), access=Access.READ),
     ]))
@@ -236,7 +236,7 @@ def test_fs_entry_endpoints(repo, monkeypatch):
     async def publish(event):
         published.append(event)
 
-    monkeypatch.setattr(server.bus, "publish", publish)
+    monkeypatch.setattr(services.bus, "publish", publish)
     client = TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
 
     assert client.post("/api/fs/entry?repo=r", json={"path": "pkg", "dir": True}).status_code == 200

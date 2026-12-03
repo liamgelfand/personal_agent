@@ -7,11 +7,12 @@ import { api, ApiError } from '../api'
 import type { FileContent } from '../api'
 import { EDITOR_FONT, monacoTheme } from '../monaco'
 import { useApp } from '../store'
+import { ACTIVE_STATUSES } from '../tasks'
 import { wsKey } from '../types'
 import type { Finding, Tab } from '../types'
 import { FindingRow } from './ChangesPanel'
 import { EventView } from './EventList'
-import { ACTIVE_STATUSES, StatusDot } from './TasksPanel'
+import { StatusDot } from './TasksPanel'
 
 const EDITOR_OPTIONS: editor.IStandaloneEditorConstructionOptions = {
   ...EDITOR_FONT,

@@ -296,14 +296,15 @@ async def test_guard_hook_skips_asking_for_remembered_kinds(repos):
 async def test_always_allow_answers_every_waiting_request_of_that_kind(tmp_path, monkeypatch):
     import asyncio
 
-    from personal_agent import server
+    from personal_agent import services
+    from personal_agent.routes import access
     from personal_agent.bus import Bus
     from personal_agent.guards import Decision
     from personal_agent.store import Store
 
     bus, store = Bus(), Store(tmp_path / "t.db")
-    monkeypatch.setattr(server, "bus", bus)
-    monkeypatch.setattr(server, "store", store)
+    monkeypatch.setattr(services, "bus", bus)
+    monkeypatch.setattr(services, "store", store)
     ask = lambda scope, reason, always=False: asyncio.create_task(  # noqa: E731
         bus.approver(scope)("Bash", {"command": "x"}, Decision("ask", reason, always_ask=always)))
     first, second = ask({"task_id": "a"}, "create a commit"), ask({"task_id": "b"}, "create a commit")
@@ -312,7 +313,7 @@ async def test_always_allow_answers_every_waiting_request_of_that_kind(tmp_path,
     ids = {request["task_id"]: request_id for request_id, (_, request) in bus.pending.items()}
     assert bus.rememberable_reason(ids["d"]) is None  # always-ask kinds can't be remembered
 
-    await server.remember_approval(bus.rememberable_reason(ids["a"]))
+    await access.remember_approval(bus.rememberable_reason(ids["a"]))
     assert await first and await second and not other.done() and not merge.done()
     assert store.approval_rules() == ["create a commit"]
     for task in (other, merge):

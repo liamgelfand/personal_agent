@@ -5,7 +5,7 @@ import { tabId, useApp } from '../store'
 import { wsKey } from '../types'
 import type { FileStatus, Finding, GitStatus, WorkspaceRef } from '../types'
 
-export const SEVERITY_LABEL = { blocking: 'Blocking', should_fix: 'Should fix', nit: 'Nit' }
+const SEVERITY_LABEL = { blocking: 'Blocking', should_fix: 'Should fix', nit: 'Nit' }
 
 function letter(f: FileStatus, staged: boolean) {
   if (f.untracked) return 'U'

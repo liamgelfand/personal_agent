@@ -434,8 +434,7 @@ class TaskManager:
             await self._emit(ws.task_id, {"type": "warning", "message": f"Setup command failed (continuing): {failure}"})
 
     async def _unlinked(self, task_id: str, links: list[str], command: str) -> None:
-        text = f"Replaced the shared {', '.join(links)} with the worktree's own before `{command[:200]}`"
-        await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": text})
+        await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": bootstrap.unlink_note(links, command)})
 
     async def _record_phase(
         self, task_id: str, phase: str, round_no: int | None, started: float, stats: dict[str, Any] | None = None,

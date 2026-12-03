@@ -9,7 +9,7 @@ import { useApp } from '../store'
 import type { Conversation, Mode } from '../types'
 import { ChatTabs } from './ChatTabs'
 import { EventView } from './EventList'
-import { markdownComponents } from './ExternalLink'
+import { markdownComponents } from '../markdown'
 
 function ago(ts: number) {
   const s = Date.now() / 1000 - ts

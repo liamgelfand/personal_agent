@@ -31,6 +31,7 @@ APP_NAME = "Personal Agent"
 APP_USER_MODEL_ID = "LiamGelfand.PersonalAgent"
 MUTEX_NAME = "Local\\personal-agent-window"
 LOG_PATH = LOGS_DIR / "server.log"
+LOG_MAX_BYTES = 5_000_000  # past this, the next start moves the log to server.log.1 and begins a new one
 # Cookies and localStorage persist here between launches.
 WEBVIEW_DIR = DATA_DIR / "webview"
 ICON_PNG = PROJECT_ROOT / "frontend" / "public" / "icon-512.png"
@@ -52,6 +53,7 @@ def server_running() -> bool:
 def start_server() -> None:
     """Start the supervisor detached from this process, with output going to a log file."""
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    rotate_log(LOG_PATH, LOG_MAX_BYTES)
     # On Windows: the console python with a hidden console (CREATE_NO_WINDOW). The git and Claude
     # Code processes the server starts inherit that hidden console instead of each flashing a window.
     python = Path(sys.executable)
@@ -64,6 +66,15 @@ def start_server() -> None:
         cwd=PROJECT_ROOT, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
         creationflags=flags, start_new_session=os.name != "nt",
     )
+
+
+def rotate_log(path: Path, max_bytes: int) -> None:
+    """Keep the log from growing forever: once it passes max_bytes it becomes path.1 (replacing the old one)."""
+    try:
+        if path.stat().st_size > max_bytes:
+            path.replace(path.with_name(path.name + ".1"))
+    except OSError:
+        pass  # no log yet, or it is open elsewhere: keep appending
 
 
 def wait_for_server(timeout: float = 60) -> bool:

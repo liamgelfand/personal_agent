@@ -10,11 +10,12 @@ import { EditorArea } from './components/EditorArea'
 import { FileTree } from './components/FileTree'
 import { QuickOpen } from './components/QuickOpen'
 import { SearchPanel } from './components/SearchPanel'
-import { ACTIVE_STATUSES, TasksPanel, useTaskNotices } from './components/TasksPanel'
+import { TasksPanel } from './components/TasksPanel'
 import { TerminalPanel } from './components/TerminalPanel'
 import { TopBar } from './components/TopBar'
 import { connect } from './socket'
 import { hasUnsavedEdits, useApp } from './store'
+import { ACTIVE_STATUSES, useTaskNotices } from './tasks'
 import type { MobileView, SideTab } from './types'
 
 const SIDE_TABS: { id: SideTab; label: string }[] = [
