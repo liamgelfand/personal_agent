@@ -81,7 +81,10 @@ http://127.0.0.1:5173.
   from a summary of the chat instead of its whole history, freeing up the context window.
 - **Undo**: every Agent-mode turn that edited files can be undone from the transcript.
 - **Quick open and search**: `Ctrl+P` jumps to a file; `Ctrl+Shift+F` searches the repo.
-- **Changes**: side-by-side diffs, stage, unstage, discard, commit, and "Request review".
+- **Changes**: side-by-side diffs, stage, unstage, discard, commit, and "Request review". In an
+  unstaged diff the right side is the file itself: revert a hunk with its arrow (or edit it) and save
+  with Ctrl+S. Right-click a line and choose **Comment for the agent** (Ctrl+Alt+M) to collect
+  comments; **Send** hands them to the task (as a follow-up) or, in a main checkout, to the open chat.
 - **Tasks**: follow a task's log, open its worktree, stop it, merge it into your checkout,
   open a pull request, or discard it. Under a finished task's log, ask it for more: it continues
   in the same worktree, is reviewed again, and pushes to the same PR (the orchestrator can do this

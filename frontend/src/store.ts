@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import { api, ApiError } from './api'
 import * as chatTabList from './chatTabs'
+import { addComment, pruneComments } from './diffComments'
+import type { DiffComment } from './diffComments'
 import { pruneDismissed } from './taskNotices'
 import type {
   AdminState, AgentEvent, Approval, ApprovalRules, Conversation, ModelChoices, QueuedMessage, MobileView, Mode, Repo, Review, SideTab, Tab, Task, UsageWindow,
@@ -21,6 +23,7 @@ mobileQuery.addEventListener('change', (e) => {
 const CHAT_TABS_KEY = 'chatTabs'
 const DISMISSED_TASKS_KEY = 'dismissedTasks'
 const TERMINAL_KEY = 'terminalDock'
+const DIFF_COMMENTS_KEY = 'diffComments'
 export const MAX_TERMINALS = 8 // the server's limit too (terminal.py)
 
 function loadChatTabs(): { ids?: unknown; active?: unknown } {
@@ -36,6 +39,14 @@ function loadDismissedTasks(): string[] {
     return pruneDismissed(JSON.parse(localStorage.getItem(DISMISSED_TASKS_KEY) ?? '[]'))
   } catch {
     return []
+  }
+}
+
+function loadDiffComments(): Record<string, DiffComment[]> {
+  try {
+    return pruneComments(JSON.parse(localStorage.getItem(DIFF_COMMENTS_KEY) ?? '{}'))
+  } catch {
+    return {}
   }
 }
 
@@ -124,6 +135,8 @@ type State = {
   windows: Record<string, UsageWindow>
   fsVersion: Record<string, number>
   reviews: Record<string, ReviewState>
+  // Line comments made in diffs, per workspace, waiting to be sent to the agent (see diffComments.ts).
+  diffComments: Record<string, DiffComment[]>
 
   tabs: Tab[]
   activeTab: string | null
@@ -162,6 +175,9 @@ type State = {
   moveTabs: (ws: WorkspaceRef, from: string, to: string | null) => void
   setDirty: (id: string, dirty: boolean) => void
   loadReview: (ws: WorkspaceRef) => Promise<void>
+  addDiffComment: (ws: WorkspaceRef, comment: DiffComment) => void
+  removeDiffComment: (ws: WorkspaceRef, index: number) => void
+  clearDiffComments: (ws: WorkspaceRef) => void
   showError: (err: unknown) => void
   showInfo: (text: string) => void
   toggleTerminal: () => void
@@ -190,6 +206,7 @@ export const useApp = create<State>((set, get) => ({
   windows: {},
   fsVersion: {},
   reviews: {},
+  diffComments: loadDiffComments(),
   tabs: [],
   activeTab: null,
   dirtyTabs: {},
@@ -366,6 +383,25 @@ export const useApp = create<State>((set, get) => ({
     set((s) => ({ reviews: { ...s.reviews, [key]: { review, running, progress: s.reviews[key]?.progress ?? [] } } }))
   },
 
+  addDiffComment(ws, comment) {
+    const key = wsKey(ws)
+    set((s) => ({ diffComments: { ...s.diffComments, [key]: addComment(s.diffComments[key] ?? [], comment) } }))
+  },
+
+  removeDiffComment(ws, index) {
+    const key = wsKey(ws)
+    set((s) => ({ diffComments: { ...s.diffComments, [key]: (s.diffComments[key] ?? []).filter((_, i) => i !== index) } }))
+  },
+
+  clearDiffComments(ws) {
+    const key = wsKey(ws)
+    set((s) => {
+      const diffComments = { ...s.diffComments }
+      delete diffComments[key]
+      return { diffComments }
+    })
+  },
+
   showError(err) {
     set({ toast: { text: err instanceof Error ? err.message : String(err), kind: 'error' } })
     setTimeout(() => set({ toast: null }), 6000)
@@ -410,6 +446,9 @@ useApp.subscribe((s, prev) => {
   }
   if (s.terminalOpen !== prev.terminalOpen || s.terminalHeight !== prev.terminalHeight) {
     localStorage.setItem(TERMINAL_KEY, JSON.stringify({ open: s.terminalOpen, height: s.terminalHeight }))
+  }
+  if (s.diffComments !== prev.diffComments) {
+    localStorage.setItem(DIFF_COMMENTS_KEY, JSON.stringify(s.diffComments))
   }
   if (s.dismissedTasks !== prev.dismissedTasks) {
     localStorage.setItem(DISMISSED_TASKS_KEY, JSON.stringify(s.dismissedTasks))

@@ -333,6 +333,8 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
 .finding-glyph.sev-blocking { background: var(--danger); }
 .finding-glyph.sev-should_fix { background: var(--warn); }
 .finding-glyph.sev-nit { background: var(--text-3); }
+/* Your own comments for the agent, in the diff gutter. */
+.comment-glyph { width: 8px !important; height: 8px !important; border-radius: 2px; margin: 6px 0 0 5px; background: var(--accent); }
 .finding-line.sev-blocking { background: rgba(239, 91, 91, 0.1); }
 .finding-line.sev-should_fix { background: rgba(217, 162, 58, 0.1); }
 

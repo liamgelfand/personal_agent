@@ -82,7 +82,8 @@ export const api = {
 
   status: (ws: WorkspaceRef) => request<GitStatus>('GET', `/api/git/status?${wsQuery(ws)}`),
   diff: (ws: WorkspaceRef, path: string, staged: boolean) =>
-    request<{ original: string; modified: string }>(
+    // version: the working file's, for saving edits made in an unstaged diff (null for staged diffs)
+    request<{ original: string; modified: string; version: string | null }>(
       'GET', `/api/git/diff?${wsQuery(ws, { path, staged: String(staged) })}`,
     ),
   gitAction: (ws: WorkspaceRef, action: 'stage' | 'unstage' | 'discard', paths: string[]) =>

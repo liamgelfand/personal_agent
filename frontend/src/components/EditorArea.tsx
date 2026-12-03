@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../api'
 import type { FileContent } from '../api'
 import { EDITOR_FONT, monacoTheme } from '../monaco'
+import type { DiffComment } from '../diffComments'
 import { useApp } from '../store'
 import { ACTIVE_STATUSES, SETTLED_STATUSES } from '../tasks'
 import { wsKey } from '../types'
@@ -224,27 +225,87 @@ function findingDecorations(findings: Finding[]): editor.IModelDeltaDecoration[]
   }))
 }
 
+function commentDecorations(comments: DiffComment[]): editor.IModelDeltaDecoration[] {
+  return comments.map((c) => ({
+    range: new monaco.Range(c.line, 1, c.line, 1),
+    options: {
+      isWholeLine: true,
+      glyphMarginClassName: 'comment-glyph',
+      glyphMarginHoverMessage: { value: `**Your comment:** ${c.text}` },
+    },
+  }))
+}
+
 function DiffView({ tab }: { tab: Extract<Tab, { kind: 'diff' }> }) {
   const key = wsKey(tab.ws)
   const version = useApp((s) => s.fsVersion[key] ?? 0)
   const review = useApp((s) => s.reviews[key]?.review)
-  const [sides, setSides] = useState<{ original: string; modified: string } | null>(null)
+  const isDirty = useApp((s) => !!s.dirtyTabs[tab.id])
+  const setDirty = useApp((s) => s.setDirty)
+  const showError = useApp((s) => s.showError)
+  const addDiffComment = useApp((s) => s.addDiffComment)
+  const comments = useApp((s) => s.diffComments[key])
+  const [sides, setSides] = useState<{ original: string; modified: string; version: string | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [inline, setInline] = useState(false)
   const diffEditor = useRef<editor.IStandaloneDiffEditor | null>(null)
   const decorations = useRef<editor.IEditorDecorationsCollection | null>(null)
+  const saved = useRef('')
   const findings = review?.findings.filter((f) => f.file === tab.path) ?? []
+  const lineComments = comments?.filter((c) => c.path === tab.path) ?? []
+  // An unstaged diff's right side is the file itself: editable, with an arrow per hunk to revert it.
+  const editable = !tab.staged && sides?.version != null
 
+  function load() {
+    api.diff(tab.ws, tab.path, tab.staged).then(
+      (next) => {
+        saved.current = next.modified
+        setSides(next)
+        setDirty(tab.id, false)
+      },
+      (e) => setError(e.message),
+    )
+  }
+
+  // Never reload over unsaved edits (reverted hunks); the save then reports a conflict if needed.
   useEffect(() => {
-    api.diff(tab.ws, tab.path, tab.staged).then(setSides, (e) => setError(e.message))
+    if (!isDirty) load()
   }, [key, tab.path, tab.staged, version]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const modified = diffEditor.current?.getModifiedEditor()
     if (!modified) return
     decorations.current?.clear()
-    decorations.current = modified.createDecorationsCollection(findingDecorations(findings))
-  }, [sides, review]) // eslint-disable-line react-hooks/exhaustive-deps
+    decorations.current = modified.createDecorationsCollection(
+      [...findingDecorations(findings), ...commentDecorations(lineComments)],
+    )
+  }, [sides, review, comments]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function save(overwrite = false) {
+    const modified = diffEditor.current?.getModifiedEditor().getValue()
+    if (modified == null || !sides?.version) return
+    try {
+      await api.saveFile(tab.ws, tab.path, modified, overwrite ? null : sides.version)
+      load()
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 409)) return showError(e)
+      if (confirm(`${tab.path} changed on disk since this diff was opened.\n\nOK overwrites it with this version.`)) {
+        await save(true)
+      }
+    }
+  }
+  const saveRef = useRef(save)
+  saveRef.current = save
+
+  function comment(ed: editor.ICodeEditor) {
+    const line = ed.getPosition()?.lineNumber
+    if (!line) return
+    const text = prompt(`Comment for the agent on ${tab.path}:${line}`)
+    if (!text?.trim()) return
+    addDiffComment(tab.ws, { path: tab.path, line, code: ed.getModel()?.getLineContent(line) ?? '', text })
+  }
+  const commentRef = useRef(comment)
+  commentRef.current = comment
 
   if (error) return <p className="pad error-text">{error}</p>
   if (!sides) return <Loading />
@@ -254,6 +315,9 @@ function DiffView({ tab }: { tab: Extract<Tab, { kind: 'diff' }> }) {
       <div className="pane-header">
         <span className="mono ellipsis">{tab.path}</span>
         <span className="faint">{tab.staged ? 'HEAD to staged' : 'Last commit to working tree'}</span>
+        {isDirty && (
+          <button className="btn sm primary" onClick={() => void save()} title="Save the file (Ctrl+S)">Save</button>
+        )}
         <div className="spacer" />
         <div className="segmented" role="group" aria-label="Diff layout">
           <button className={!inline ? 'on' : ''} onClick={() => setInline(false)} title="Side by side" aria-label="Side by side">
@@ -286,7 +350,8 @@ function DiffView({ tab }: { tab: Extract<Tab, { kind: 'diff' }> }) {
           loading={<Loading />}
           options={{
             ...EDITOR_OPTIONS,
-            readOnly: true,
+            readOnly: !editable,
+            renderMarginRevertIcon: editable,
             renderSideBySide: !inline,
             useInlineViewWhenSpaceIsLimited: false,
             originalEditable: false,
@@ -294,8 +359,20 @@ function DiffView({ tab }: { tab: Extract<Tab, { kind: 'diff' }> }) {
           }}
           onMount={(ed) => {
             diffEditor.current = ed
-            decorations.current = ed.getModifiedEditor().createDecorationsCollection(findingDecorations(findings))
-            if (tab.line) setTimeout(() => ed.getModifiedEditor().revealLineInCenter(tab.line!), 300)
+            const modified = ed.getModifiedEditor()
+            decorations.current = modified.createDecorationsCollection(
+              [...findingDecorations(findings), ...commentDecorations(lineComments)],
+            )
+            modified.onDidChangeModelContent(() => setDirty(tab.id, modified.getValue() !== saved.current))
+            modified.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void saveRef.current())
+            modified.addAction({
+              id: 'comment-for-agent',
+              label: 'Comment for the agent',
+              contextMenuGroupId: 'navigation',
+              keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyM],
+              run: (target) => commentRef.current(target),
+            })
+            if (tab.line) setTimeout(() => modified.revealLineInCenter(tab.line!), 300)
           }}
         />
       </div>

@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from .. import gitops, services
 from ..review import review_workspace
+from ..workspace import content_version
 from .files import workspace
 
 router = APIRouter()
@@ -32,9 +33,13 @@ async def git_status(repo: str, task: str | None = None) -> dict:
 
 @router.get("/api/git/diff")
 async def git_diff(repo: str, path: str, staged: bool = False, task: str | None = None) -> dict:
+    """Both sides of a file's diff. An unstaged diff's modified side is the file itself, so it comes with
+    the file's version: the diff view saves edits to it (reverted hunks) like the editor does."""
     ws = workspace(repo, task)
-    ws.resolve(path)
-    return await gitops.diff_sides(ws.path, path, staged)
+    file = ws.resolve(path)
+    sides = await gitops.diff_sides(ws.path, path, staged)
+    editable = not staged and file.is_file()
+    return {**sides, "version": content_version(file.read_bytes()) if editable else None}
 
 
 GIT_ACTIONS = {"stage": gitops.stage, "unstage": gitops.unstage, "discard": gitops.discard}
