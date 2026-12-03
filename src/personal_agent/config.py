@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
@@ -19,7 +19,7 @@ WORKTREES_DIR = DATA_DIR / "worktrees"  # one git worktree per agent task
 LOGS_DIR = DATA_DIR / "logs"
 
 
-class Access(str, Enum):
+class Access(StrEnum):
     # Internal: Chat mode views every root as READ. Configured repos are always WRITE.
     READ = "read"  # agents may read and run commands, never edit files
     WRITE = "write"  # agents may edit files in the repo

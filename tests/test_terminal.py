@@ -7,7 +7,7 @@ import pytest
 from personal_agent import terminal
 from personal_agent.config import SCRATCH_DIR, Access, Config, Repo
 from personal_agent.store import Store
-from personal_agent.terminal import Terminals, TerminalError
+from personal_agent.terminal import TerminalError, Terminals
 from personal_agent.workspace import WorkspaceError
 
 HOST = "127.0.0.1:8000"

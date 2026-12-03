@@ -163,7 +163,9 @@ def _discard_label(command: str) -> str | None:
             return label
     for args in _GIT_RESTORE.findall(command):
         words = args.split()
-        only_unstages = any(w in ("--staged", "-S") for w in words) and not any(w in ("--worktree", "-W") for w in words)
+        unstages = any(w in ("--staged", "-S") for w in words)
+        touches_files = any(w in ("--worktree", "-W") for w in words)
+        only_unstages = unstages and not touches_files
         if not only_unstages:
             return "discard uncommitted changes"
     return None

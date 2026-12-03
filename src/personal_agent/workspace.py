@@ -123,7 +123,8 @@ def _is_empty(path: Path) -> bool:
 
 def _walk(root: Path, known: set[str], budget: int) -> tuple[list[str], list[str], bool]:
     """Files under root not in `known`, up to `budget`, in sorted order (so a cut is deterministic),
-    and the empty directories passed. Skips excluded and symlinked dirs and `.git` link files (worktrees, submodules)."""
+    and the empty directories passed. Skips excluded and symlinked dirs and `.git` link files
+    (worktrees, submodules)."""
     excluded_names = {d.name for d in EXCLUDED_DIRS}
     files: list[str] = []
     empty_dirs: list[str] = []

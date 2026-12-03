@@ -14,8 +14,12 @@ from typing import Any
 from claude_agent_sdk import ClaudeAgentOptions, create_sdk_mcp_server, get_session_messages, tool
 
 from .agents import (
+    CHAT_MODE_PROMPT,
+    CONTEXT_SCRATCH,
+    CONTEXT_WORKSPACE,
     NO_ATTRIBUTION,
-    CHAT_MODE_PROMPT, CONTEXT_SCRATCH, CONTEXT_WORKSPACE, ORCHESTRATOR_PROMPT, chat_subagents,
+    ORCHESTRATOR_PROMPT,
+    chat_subagents,
 )
 from .bus import Bus
 from .checkpoints import Checkpoint, CheckpointError, Checkpoints
@@ -25,7 +29,9 @@ from .runner import run_agent
 from .store import Store
 from .tasks import TaskManager
 
-BASE_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "Bash", "WebSearch", "WebFetch", "TodoWrite", "Agent", "Task"]
+BASE_TOOLS = [
+    "Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "Bash", "WebSearch", "WebFetch", "TodoWrite", "Agent", "Task",
+]
 TASK_TOOLS = ["mcp__workspace__start_task", "mcp__workspace__list_tasks"]
 # Chat mode: read and discuss only. No file changes, no shell, no tasks.
 CHAT_TOOLS = ["Read", "Grep", "Glob", "WebSearch", "WebFetch", "Agent", "Task"]
@@ -327,7 +333,9 @@ class ChatManager:
             history = self.store.events(conversation_id=conv_id)
             fork = rewind.fork if rewind else None
             if rewind:
-                await self.bus.publish({"type": "conversation_rewound", "conversation_id": conv_id, "index": rewind.index})
+                await self.bus.publish(
+                    {"type": "conversation_rewound", "conversation_id": conv_id, "index": rewind.index}
+                )
             user = {"type": "user", "text": prompt, "session_id": conv["session_id"], "prompt_uuid": str(uuid.uuid4())}
             user_id = await self._emit(conv_id, user)
             for warning in rewind.warnings if rewind else []:
@@ -345,7 +353,9 @@ class ChatManager:
             while True:
                 agent_prompt = mentioned
                 if not fork and not conv["session_id"] and history:
-                    agent_prompt = f"Earlier in this conversation:\n\n{_recap(history)}\n\n---\n\nNew message:\n{agent_prompt}"
+                    agent_prompt = (
+                        f"Earlier in this conversation:\n\n{_recap(history)}\n\n---\n\nNew message:\n{agent_prompt}"
+                    )
                 if not await self._run(conv_id, self._options(conv, checkpoint, fork), agent_prompt, user, fork):
                     break
                 # The CLI refused the fork before running anything. That is deterministic, so instead of

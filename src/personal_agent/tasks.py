@@ -332,7 +332,9 @@ class TaskManager:
                 else "Pushed the branch; open the compare page to create the PR")
         if new:
             text += f". Committed new files: {', '.join(new)}"
-        await self._emit(task_id, {"type": "finished", "agent": "pipeline", "url": url, "pr_state": state, "text": text})
+        await self._emit(
+            task_id, {"type": "finished", "agent": "pipeline", "url": url, "pr_state": state, "text": text}
+        )
         return {"pr_url": url, "pr_state": state, "finish_error": error}
 
     async def _finish_failed(self, task_id: str, message: str) -> dict[str, Any]:
@@ -366,7 +368,9 @@ class TaskManager:
             hooks={"PreToolUse": [
                 guard_hook([ws.as_root()], ws.path, self.bus.approver({"task_id": ws.task_id}),
                            ApprovalPolicy(self.config.auto_approve, self.store.approval_rules)),
-                bootstrap.dependency_link_hook(ws.path, lambda links, command: self._unlinked(ws.task_id, links, command)),
+                bootstrap.dependency_link_hook(
+                    ws.path, lambda links, command: self._unlinked(ws.task_id, links, command)
+                ),
             ]},
             setting_sources=["project"],
             settings=NO_ATTRIBUTION,
@@ -431,7 +435,8 @@ class TaskManager:
         except (OSError, gitops.GitError) as exc:
             await self._emit(ws.task_id, {"type": "warning", "message": f"Could not link node_modules: {exc}"})
         for failure in await bootstrap.run_setup(ws.repo.setup, ws.path):
-            await self._emit(ws.task_id, {"type": "warning", "message": f"Setup command failed (continuing): {failure}"})
+            message = f"Setup command failed (continuing): {failure}"
+            await self._emit(ws.task_id, {"type": "warning", "message": message})
 
     async def _unlinked(self, task_id: str, links: list[str], command: str) -> None:
         await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": bootstrap.unlink_note(links, command)})
@@ -491,11 +496,13 @@ class TaskManager:
                     stats = await self._implement(ws, spec_prompt, None)
                 await self._record_phase(task_id, "implement", None, started, stats)
                 resume_phase = None
-            # Another fix + review round only follows open (blocking or should_fix) findings, up to max_review_rounds reviews.
+            # Another fix + review round only follows open (blocking or should_fix) findings,
+            # up to max_review_rounds reviews.
             for round_no in range(start_round, max_rounds):
                 if resume_phase != "fixing":  # reviews are read-only, so a resumed one just reruns
                     await self._publish_task(task_id, status="reviewing", phase="reviewing", review_rounds=round_no + 1)
-                    await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": f"Review round {round_no + 1}"})
+                    note = {"type": "text", "agent": "pipeline", "text": f"Review round {round_no + 1}"}
+                    await self._emit(task_id, note)
                     started, stats = time.time(), {}
                     review = await review_workspace(ws, self.config, self.store, self.bus, stats=stats)
                     if self.shutting_down:  # an interrupted review is no verdict; rerun it on the next start
@@ -515,13 +522,16 @@ class TaskManager:
                 started = time.time()
                 if resume_phase == "fixing":
                     findings = _format_findings(self.store.review(ws.key) or {})
-                    stats = await self._resume_implementer(ws, task["session_id"], f"{spec_prompt}\n\n{FIX_PROMPT}{findings}")
+                    fix_prompt = f"{spec_prompt}\n\n{FIX_PROMPT}{findings}"
+                    stats = await self._resume_implementer(ws, task["session_id"], fix_prompt)
                 else:
-                    stats = await self._implement(ws, FIX_PROMPT + _format_findings(review), self.store.task(task_id)["session_id"])
+                    session_id = self.store.task(task_id)["session_id"]
+                    stats = await self._implement(ws, FIX_PROMPT + _format_findings(review), session_id)
                 await self._record_phase(task_id, "fix", round_no + 1, started, stats)
                 resume_phase = None
             summary = self._timing_summary(task_id)
-            await self._emit(task_id, {"type": "timing", "agent": "pipeline", "text": f"Finished: {summary}", "summary": summary})
+            timing = {"type": "timing", "agent": "pipeline", "text": f"Finished: {summary}", "summary": summary}
+            await self._emit(task_id, timing)
             # Ready first, so a restart during the push does not rerun the review; the published
             # update then carries the PR link, for the notification.
             self.store.update_task(task_id, status="ready")

@@ -9,7 +9,15 @@ from pydantic import BaseModel
 
 from .. import services
 from ..workspace import (
-    Workspace, create_entry, delete_entry, get_workspace, list_entries, read_file, rename_entry, search, write_file,
+    Workspace,
+    create_entry,
+    delete_entry,
+    get_workspace,
+    list_entries,
+    read_file,
+    rename_entry,
+    search,
+    write_file,
 )
 
 router = APIRouter(prefix="/api/fs")

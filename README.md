@@ -186,9 +186,13 @@ gitignored along with `config.yaml` and `.env`.
 ## Tests
 
 ```sh
+python -m uv run ruff check src tests
 python -m uv run pytest
-cd frontend && npm run typecheck   # seconds; `npm run build` takes minutes
+cd frontend && npm run typecheck && npm run lint && npm test   # seconds; `npm run build` takes minutes
 ```
+
+CI (`.github/workflows/ci.yml`) runs the same on every pull request: the backend on Windows and
+Linux, the frontend checks plus a production build.
 
 The tests run without a `config.yaml` (they use an empty one); set `PERSONAL_AGENT_CONFIG` to
 point the app at a config file somewhere else.

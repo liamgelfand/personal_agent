@@ -8,7 +8,6 @@ import pytest
 
 from personal_agent.store import Store
 
-
 # History search
 
 def test_search_matches_words_in_messages_and_replies(tmp_path):
@@ -107,9 +106,9 @@ def test_prune_drops_orphaned_checkpoints_and_folders(tmp_path, checkpoints):
 async def test_deleting_a_running_chat_leaves_no_rows_behind(tmp_path, monkeypatch, checkpoints):
     from personal_agent import chat as chat_module
     from personal_agent import services
-    from personal_agent.routes import conversations
     from personal_agent.bus import Bus
     from personal_agent.config import Config
+    from personal_agent.routes import conversations
 
     store, manager, _ = checkpoints
     started = asyncio.Event()

@@ -116,7 +116,8 @@ def test_read_only_repo_blocks_writes_via_bash(repos, command):
 
 @pytest.mark.parametrize(
     "command",
-    ["git status", "git diff main...HEAD 2>&1", "git log --oneline | head -5", "ls -la && cat README.md", "grep -rn foo src 2>/dev/null"],
+    ["git status", "git diff main...HEAD 2>&1", "git log --oneline | head -5", "ls -la && cat README.md",
+     "grep -rn foo src 2>/dev/null"],
 )
 def test_read_only_repo_allows_inspection(repos, command):
     assert check_tool_use("Bash", {"command": command}, repos, repos[1].path) is None
@@ -219,7 +220,9 @@ def test_force_and_default_branch_pushes_in_any_spelling_are_blocked(repos, comm
     assert deny_reason("Bash", {"command": command}, repos, repos[0].path).startswith("blocked")
 
 
-@pytest.mark.parametrize("command", ["git push origin main-fix", "git push origin team/main", "git push -u origin agent/x"])
+@pytest.mark.parametrize(
+    "command", ["git push origin main-fix", "git push origin team/main", "git push -u origin agent/x"]
+)
 def test_branches_that_merely_contain_main_are_not_blocked(repos, command):
     decision = check_tool_use("Bash", {"command": command}, repos, repos[0].path)
     assert decision is not None and decision.action == "ask" and decision.reason == "push to a remote"
@@ -236,7 +239,9 @@ def test_discarding_work_in_a_real_checkout_always_asks(repos, command):
     assert decision is not None and decision.action == "ask" and decision.always_ask, command
 
 
-@pytest.mark.parametrize("command", ["git checkout main", "git checkout -b topic", "git restore --staged a.py", "git stash"])
+@pytest.mark.parametrize(
+    "command", ["git checkout main", "git checkout -b topic", "git restore --staged a.py", "git stash"]
+)
 def test_keeping_work_does_not_ask(repos, command):
     assert check_tool_use("Bash", {"command": command}, repos, repos[0].path) is None
 
@@ -297,9 +302,9 @@ async def test_always_allow_answers_every_waiting_request_of_that_kind(tmp_path,
     import asyncio
 
     from personal_agent import services
-    from personal_agent.routes import access
     from personal_agent.bus import Bus
     from personal_agent.guards import Decision
+    from personal_agent.routes import access
     from personal_agent.store import Store
 
     bus, store = Bus(), Store(tmp_path / "t.db")

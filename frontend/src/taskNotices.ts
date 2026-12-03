@@ -1,5 +1,4 @@
-// Notification cards for finished tasks: pure logic, kept free of imports so tests/test_task_notices.py
-// can run it under Node.
+// Notification cards for finished tasks: pure logic, free of imports so it is easy to test (taskNotices.test.ts).
 
 export const NOTICE_MAX_AGE = 7 * 24 * 3600 // seconds; older finished tasks do not nag
 

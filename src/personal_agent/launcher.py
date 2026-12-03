@@ -207,7 +207,9 @@ def install_shortcuts() -> list[str]:
         link.Description = f"Open {APP_NAME}"
         link.Save()
         # The same AppUserModelID as the window: the taskbar then shows and pins the window as this shortcut.
-        store = propsys.SHGetPropertyStoreFromParsingName(path, None, shellcon.GPS_READWRITE, propsys.IID_IPropertyStore)
+        store = propsys.SHGetPropertyStoreFromParsingName(
+            path, None, shellcon.GPS_READWRITE, propsys.IID_IPropertyStore
+        )
         store.SetValue(pscon.PKEY_AppUserModel_ID, propsys.PROPVARIANTType(APP_USER_MODEL_ID, pythoncom.VT_LPWSTR))
         store.Commit()
         paths.append(path)

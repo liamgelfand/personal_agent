@@ -68,7 +68,7 @@ async def run_setup(commands: list[str], cwd: Path) -> list[str]:
             continue
         try:
             out, _ = await asyncio.wait_for(proc.communicate(), SETUP_TIMEOUT)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             await _kill_tree(proc)
             failures.append(f"`{command}` timed out after {SETUP_TIMEOUT}s")
             continue
@@ -126,7 +126,10 @@ def _detect_verify(repo: Repo, worktree: Path) -> list[str]:
 
 def environment_section(repo: Repo, worktree: Path, role: str) -> str:
     """The Environment section appended to the implementer's or reviewer's system prompt for a task."""
-    lines = ["## Environment", "", "The pipeline prepared this worktree; do not spend turns re-discovering the environment."]
+    lines = [
+        "## Environment", "",
+        "The pipeline prepared this worktree; do not spend turns re-discovering the environment.",
+    ]
     if links := gitops.dependency_links(worktree):
         listed = ", ".join(f"`{rel}`" for rel in links)
         lines.append(f"- Linked from the main checkout, already installed (do not reinstall or delete): {listed}")

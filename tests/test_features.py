@@ -228,7 +228,8 @@ async def test_finish_commits_pushes_and_opens_pr(finishing):
     f.store.save_review("r@t1", {"verdict": "approve", "summary": "Looks good", "findings": []})
 
     task = await f.manager.finish("t1")
-    assert (task["pr_url"], task["pr_state"], task["finish_error"]) == ("https://github.com/octo/demo/pull/7", "open", None)
+    expected = ("https://github.com/octo/demo/pull/7", "open", None)
+    assert (task["pr_url"], task["pr_state"], task["finish_error"]) == expected
     assert task["status"] == "ready" and f.pushed("agent/greet")
     assert (await gitops.status(wt))["files"] == []
     message = await gitops.git(wt, "log", "-1", "--format=%B")
@@ -393,7 +394,8 @@ async def test_default_branch_detection(tmp_path, repo):
     bare = tmp_path / "remote.git"
     sh(tmp_path, "git", "init", "-q", "--bare", "-b", "develop", str(bare))
     sh(local, "git", "init", "-q", "-b", "develop")
-    sh(local, "git", "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+    sh(local, "git", "-c", "user.email=t@example.com", "-c", "user.name=t",
+       "commit", "-q", "--allow-empty", "-m", "init")
     sh(local, "git", "remote", "add", "origin", str(bare))
     sh(local, "git", "push", "-q", "-u", "origin", "develop")
     assert await gitops.default_branch(local) == "develop"
