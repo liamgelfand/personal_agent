@@ -90,6 +90,7 @@ def flag_shutdown_on_signals() -> None:
 async def lifespan(app: FastAPI):
     flag_shutdown_on_signals()
     tasks.recover()
+    checkpoints.prune()
     if config.remote.enabled:
         print(f"Remote access on. Access token: {remote.token()}  (also in {remote.TOKEN_PATH})", flush=True)
     watcher = asyncio.create_task(watch(config, bus, admin))
@@ -374,7 +375,9 @@ async def patch_conversation(conv_id: str, body: ConversationPatch) -> dict:
 
 @app.delete("/api/conversations/{conv_id}")
 async def delete_conversation(conv_id: str) -> dict:
-    chats.stop(conv_id)
+    # A stopped turn still writes its "stopped" event and checkpoint; let it, then delete everything.
+    await chats.stop_and_wait(conv_id)
+    checkpoints.forget(conv_id)
     store.delete_conversation(conv_id)
     await bus.publish({"type": "conversation_deleted", "id": conv_id})
     return {"ok": True}

@@ -138,6 +138,12 @@ class ChatManager:
             return True
         return False
 
+    async def stop_and_wait(self, conv_id: str) -> None:
+        """Stop a running turn and wait until it has finished writing its last events and checkpoint."""
+        if job := self.running.get(conv_id):
+            job.cancel()
+            await asyncio.wait({job})
+
     def checkpoint_roots(self) -> list[Path]:
         """Where undoing a turn may write: the workspace, every delegated repo, and the scratch folder."""
         workspace = [self.config.workspace] if self.config.workspace else []

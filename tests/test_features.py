@@ -1186,6 +1186,8 @@ def test_workspace_must_exist(tmp_path):
 def test_old_conversations_are_unlinked_once(tmp_path):
     import sqlite3
 
+    from personal_agent.store import MIGRATIONS
+
     path = tmp_path / "t.db"
     store = Store(path)
     conv = store.create_conversation(None, "agent")["id"]
@@ -1198,7 +1200,7 @@ def test_old_conversations_are_unlinked_once(tmp_path):
     store.update_conversation(conv, session_id="s2")
     store.db.close()
     assert Store(path).conversation(conv)["session_id"] == "s2"  # runs once, not on every start
-    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0] == 1
+    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
 
 
 async def test_chats_run_in_the_workspace_with_every_project(chat, tmp_path, repo):

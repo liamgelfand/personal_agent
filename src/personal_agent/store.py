@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 import uuid
@@ -71,7 +72,51 @@ CREATE TABLE IF NOT EXISTS runs (
     cost_usd REAL,
     is_error INTEGER
 );
+-- Full-text index of what was said (user messages and replies), for History search.
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(text);
+CREATE TRIGGER IF NOT EXISTS events_fts_insert AFTER INSERT ON events
+WHEN json_extract(new.payload, '$.type') IN ('user', 'text') BEGIN
+    INSERT INTO events_fts (rowid, text) VALUES (new.id, json_extract(new.payload, '$.text'));
+END;
+CREATE TRIGGER IF NOT EXISTS events_fts_update AFTER UPDATE OF payload ON events BEGIN
+    DELETE FROM events_fts WHERE rowid = old.id;
+    INSERT INTO events_fts (rowid, text) SELECT new.id, json_extract(new.payload, '$.text')
+    WHERE json_extract(new.payload, '$.type') IN ('user', 'text');
+END;
+CREATE TRIGGER IF NOT EXISTS events_fts_delete AFTER DELETE ON events BEGIN
+    DELETE FROM events_fts WHERE rowid = old.id;
+END;
 """
+
+
+def _unlink_conversations(db: sqlite3.Connection) -> None:
+    """Version 1: chats stopped being linked to a repo and all run in the workspace folder.
+
+    Claude sessions are tied to the folder they ran in, so old ones can't be resumed; their next
+    turn starts a fresh session with a recap of the conversation instead.
+    """
+    db.execute("UPDATE conversations SET repo = NULL, session_id = NULL")
+
+
+def _index_event_text(db: sqlite3.Connection) -> None:
+    """Version 2: index the text of events written before History search used full-text search."""
+    db.execute(
+        "INSERT INTO events_fts (rowid, text) SELECT id, json_extract(payload, '$.text') FROM events "
+        "WHERE json_extract(payload, '$.type') IN ('user', 'text')"
+    )
+
+
+# Data migrations, applied once each in order; PRAGMA user_version counts how many have run.
+MIGRATIONS = (_unlink_conversations, _index_event_text)
+
+
+def _match_query(text: str) -> str | None:
+    """An FTS5 query matching every word of `text` as a prefix, or None when it has no words.
+
+    Each word is quoted, so FTS5 operators typed into the search box are searched for, not applied.
+    """
+    words = re.findall(r"\w+", text)
+    return " ".join(f'"{w}"*' for w in words) or None
 
 
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -83,6 +128,9 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        # WAL: reads never wait for a write (the UI keeps reading while agents write events).
+        self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.execute("PRAGMA busy_timeout = 5000")
         self.db.executescript(SCHEMA)
         self._migrate()
 
@@ -108,13 +156,12 @@ class Store:
             if name not in task_columns:
                 with self.db:
                     self.db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {ddl}")
-        if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
-            # Version 1: chats stopped being linked to a repo and all run in the workspace folder.
-            # Claude sessions are tied to the folder they ran in, so old ones can't be resumed;
-            # their next turn starts a fresh session with a recap of the conversation instead.
-            with self.db:
-                self.db.execute("UPDATE conversations SET repo = NULL, session_id = NULL")
-                self.db.execute("PRAGMA user_version = 1")
+        version = self.db.execute("PRAGMA user_version").fetchone()[0]
+        for number, migration in enumerate(MIGRATIONS, 1):
+            if version < number:
+                with self.db:
+                    migration(self.db)
+                    self.db.execute(f"PRAGMA user_version = {number}")
 
     # conversations
 
@@ -139,8 +186,13 @@ class Store:
             sql += " AND repo = ?"
             args.append(repo)
         if query:
-            sql += " AND (title LIKE ? OR id IN (SELECT conversation_id FROM events WHERE payload LIKE ?))"
-            args += [f"%{query}%", f"%{query}%"]
+            sql += " AND (title LIKE ?"
+            args.append(f"%{query}%")
+            if match := _match_query(query):
+                sql += (" OR id IN (SELECT e.conversation_id FROM events_fts f JOIN events e ON e.id = f.rowid"
+                        " WHERE events_fts MATCH ?)")
+                args.append(match)
+            sql += ")"
         rows = self.db.execute(sql + " ORDER BY updated_at DESC LIMIT 200", args).fetchall()
         return [dict(r) for r in rows]
 

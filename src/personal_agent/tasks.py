@@ -32,6 +32,7 @@ from .workspace import get_workspace
 IMPLEMENTER_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "Bash", "TodoWrite"]
 ACTIVE = {"queued", "implementing", "reviewing", "fixing"}
 PHASES = {"implementing", "reviewing", "fixing"}
+SETTLED = {"ready", "failed", "stopped"}  # finished, with the worktree kept for the user
 MAX_RESUME_ATTEMPTS = 3
 GH_TIMEOUT_S = 60
 # The server has no terminal to answer a prompt in, so one would only hang until the timeout.
@@ -138,10 +139,15 @@ class TaskManager:
 
         Implementing and fixing continue the implementer's Claude session; reviewing reruns the
         current review round. Each task gets MAX_RESUME_ATTEMPTS restarts, so a task that keeps
-        crashing the server ends as failed instead of looping.
+        crashing the server ends as failed instead of looping. Finished tasks whose worktree was
+        removed outside the app are retired (marked discarded).
         """
         for task in self.store.tasks():
             if task["status"] not in ACTIVE:
+                if task["status"] in SETTLED and not Path(task["worktree"]).is_dir():
+                    # Removed outside the app (e.g. its PR was merged and the folder cleaned up): there is
+                    # nothing left to open, merge or discard, so stop listing it.
+                    self.store.update_task(task["id"], status="discarded", error="the worktree no longer exists")
                 continue
             if not Path(task["worktree"]).is_dir():
                 self.store.update_task(task["id"], status="stopped", error="server restarted and the worktree is gone")
