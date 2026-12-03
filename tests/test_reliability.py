@@ -137,7 +137,7 @@ async def test_git_timeout_is_a_git_error(repo, monkeypatch):
 
 
 async def test_gh_never_prompts(monkeypatch, tmp_path):
-    from personal_agent import tasks as tasks_mod
+    from personal_agent import github
 
     seen = {}
 
@@ -146,6 +146,6 @@ async def test_gh_never_prompts(monkeypatch, tmp_path):
         return procs.Completed(0, b"https://github.com/o/r/pull/1\n", b"")
 
     monkeypatch.setattr(procs, "run", fake_run)
-    assert await tasks_mod._gh(tmp_path, "pr", "list") == "https://github.com/o/r/pull/1"
+    assert await github.gh(tmp_path, "pr", "list") == "https://github.com/o/r/pull/1"
     assert seen["env"]["GH_PROMPT_DISABLED"] == "1" and seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
-    assert seen["timeout"] == tasks_mod.GH_TIMEOUT_S
+    assert seen["timeout"] == github.GH_TIMEOUT_S

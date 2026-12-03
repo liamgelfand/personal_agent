@@ -32,8 +32,12 @@ export type Task = {
   status: TaskStatus
   review_rounds: number
   pr_url: string | null
-  // 'open': a real PR; 'compare': pr_url is GitHub's compare page (gh could not open the PR)
-  pr_state: 'open' | 'compare' | null
+  // 'open': a real PR; 'compare': pr_url is GitHub's compare page (gh could not open the PR);
+  // 'merged' / 'closed': what happened to the PR on GitHub (see prsync.py)
+  pr_state: 'open' | 'compare' | 'merged' | 'closed' | null
+  pr_checks: { state: 'passing' | 'failing' | 'pending'; failed: string[] } | null // CI on the PR
+  pr_review: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null
+  pr_comments: number // review feedback on the PR
   finish_error: string | null // why the push/PR after review failed; the task stays ready
   error: string | null
   timing: string | null // per-phase durations once finished, e.g. "implement 9m, review 5m"

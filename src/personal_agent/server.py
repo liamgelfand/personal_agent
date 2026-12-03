@@ -65,6 +65,7 @@ async def lifespan(app: FastAPI):
     if config.remote.enabled:
         log.warning("Remote access on. Access token: %s  (also in %s)", remote.token(), remote.TOKEN_PATH)
     watcher = asyncio.create_task(watch(config, services.bus, services.admin))
+    pr_sync = asyncio.create_task(services.pr_sync.run()) if config.pr_sync_minutes else None
     lifetime = asyncio.create_task(lifecycle.run(
         services.idle, lifecycle.KeepAwake() if config.keep_awake else None,
         working=lambda: any(services.busy().values()),
@@ -74,6 +75,8 @@ async def lifespan(app: FastAPI):
     yield
     lifetime.cancel()
     watcher.cancel()
+    if pr_sync:
+        pr_sync.cancel()
     await services.terminals.close_all()
     await services.tasks.shutdown()
 

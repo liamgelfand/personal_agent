@@ -19,7 +19,7 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions
 
-from . import bootstrap, gitops, procs, secretscan
+from . import bootstrap, github, gitops, secretscan
 from .agents import NO_ATTRIBUTION, load_agent
 from .bus import Bus
 from .config import WORKTREES_DIR, Access, Config
@@ -34,9 +34,6 @@ ACTIVE = {"queued", "implementing", "reviewing", "fixing"}
 PHASES = {"implementing", "reviewing", "fixing"}
 SETTLED = {"ready", "failed", "stopped"}  # finished, with the worktree kept for the user
 MAX_RESUME_ATTEMPTS = 3
-GH_TIMEOUT_S = 60
-# The server has no terminal to answer a prompt in, so one would only hang until the timeout.
-GH_ENV = {"GH_PROMPT_DISABLED": "1", **gitops.NO_PROMPT}
 FIX_PROMPT = (
     "The reviewer found issues to fix. Fix every blocking and should_fix finding below, then re-verify: "
     "the relevant tests and the type check, not a full frontend build.\n\n"
@@ -63,26 +60,6 @@ SECRET_FILES = (
     ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "*.jks", "*.kdbx", "id_rsa*", "id_dsa*",
     "id_ecdsa*", "id_ed25519*", ".netrc", ".npmrc", ".pypirc", "credentials*", "*secret*", "*.tfstate",
 )
-
-
-async def _gh(cwd: Path, *args: str) -> str:
-    """Run the GitHub CLI. It authenticates from its own login or a GH_TOKEN/GITHUB_TOKEN env var."""
-    try:
-        result = await procs.run("gh", *args, cwd=cwd, env=GH_ENV, timeout=GH_TIMEOUT_S)
-    except FileNotFoundError:
-        raise RuntimeError("gh is not installed") from None
-    if result.returncode != 0:
-        raise RuntimeError(result.err.strip() or f"gh {args[0]} failed")
-    return result.out.strip()
-
-
-async def _gh_pr(cwd: Path, base: str, branch: str, title: str, body: str, draft: bool = False) -> str:
-    """URL of the open PR for `branch`, creating it against `base` if there is none."""
-    if existing := await _gh(cwd, "pr", "list", "--head", branch, "--json", "url", "--jq", ".[0].url"):
-        return existing
-    args = ["pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body]
-    out = await _gh(cwd, *args, *(["--draft"] if draft else []))
-    return out.splitlines()[-1]
 
 
 def _secret_like(path: str) -> bool:
@@ -295,6 +272,26 @@ class TaskManager:
             raise RuntimeError(task["finish_error"] or "could not open a PR")
         return task["pr_url"]
 
+    async def pr_merged(self, task_id: str) -> None:
+        """The task's PR was merged on GitHub: its worktree and local branch are no longer needed."""
+        async with self.finish_locks[task_id]:
+            task = self.store.task(task_id)
+            if task["status"] not in SETTLED:
+                return
+            repo = self.config.repo(task["repo"])
+            await gitops.remove_worktree(repo.path, Path(task["worktree"]), task["branch"])
+            note = {"type": "finished", "agent": "pipeline", "url": task["pr_url"], "pr_state": "merged",
+                    "text": "The pull request was merged on GitHub; removed the task's worktree"}
+            await self._emit(task_id, note)
+            await self._publish_task(task_id, status="merged", pr_state="merged")
+            if self.bus.notifier:
+                await self.bus.notifier.send("PR merged", f"{task['title']} ({task['repo']})")
+
+    async def pr_closed(self, task_id: str) -> None:
+        """The task's PR was closed without merging. The worktree stays, in case the work is wanted."""
+        await self._emit(task_id, {"type": "warning", "message": "The pull request was closed without merging"})
+        await self._publish_task(task_id, pr_state="closed")
+
     async def finish(self, task_id: str) -> dict[str, Any]:
         return await self._publish_task(task_id, **await self._finish(task_id))
 
@@ -362,7 +359,7 @@ class TaskManager:
         draft = bool(review and has_open_findings(review))  # the pipeline never gets here then; Open PR does
         try:
             body = self._pr_body(task, review)
-            url, state, error = await _gh_pr(worktree, base, branch, task["title"], body, draft), "open", None
+            url, state, error = await github.open_pr(worktree, base, branch, task["title"], body, draft), "open", None
         except Exception as exc:
             error = f"gh could not open the PR ({exc})"
             remote = gitops.github_repo(await gitops.remote_url(worktree) or "")

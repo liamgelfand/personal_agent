@@ -44,6 +44,31 @@ async def follow_up_task(task_id: str, body: FollowUp) -> dict:
         raise HTTPException(409, str(exc)) from exc
 
 
+@router.post("/sync")
+async def sync_pull_requests() -> dict:
+    """Check every task PR on GitHub now, instead of waiting for the next round."""
+    await services.pr_sync.sync_all()
+    return {"ok": True}
+
+
+@router.post("/{task_id}/address-review")
+async def address_review(task_id: str) -> dict:
+    services.store.task(task_id) or not_found("task")
+    try:
+        return await services.pr_sync.address_review(task_id)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.post("/{task_id}/fix-checks")
+async def fix_checks(task_id: str) -> dict:
+    services.store.task(task_id) or not_found("task")
+    try:
+        return await services.pr_sync.fix_checks(task_id)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.post("/{task_id}/merge")
 async def merge_task(task_id: str, body: MergeBody) -> dict:
     services.store.task(task_id) or not_found("task")

@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { api } from '../api'
 import { openExternal, openUrl, reserveTab } from '../links'
 import { tabId, useApp } from '../store'
-import { ACTIVE_STATUSES, useTaskNotices } from '../tasks'
+import { ACTIVE_STATUSES, SETTLED_STATUSES, useTaskNotices } from '../tasks'
 import type { Task, TaskStatus } from '../types'
 
 export function StatusDot({ status }: { status: TaskStatus }) {
@@ -59,6 +59,31 @@ function TaskNotices() {
   )
 }
 
+const REVIEW_LABEL: Record<NonNullable<Task['pr_review']>, string> = {
+  APPROVED: 'Approved',
+  CHANGES_REQUESTED: 'Changes requested',
+  REVIEW_REQUIRED: 'Review required',
+}
+
+// The PR's CI and review state on GitHub, kept current by the server's PR sync.
+function PullRequestState({ task }: { task: Task }) {
+  const checks = task.pr_checks
+  if (task.pr_state !== 'open' || (!checks && !task.pr_review && !task.pr_comments)) return null
+  const tone = checks?.state === 'passing' ? 'ok' : checks?.state === 'failing' ? 'danger' : 'live'
+  return (
+    <div className="task-meta small">
+      {checks && (
+        <span className="status" title={checks.failed.length ? `Failed: ${checks.failed.join(', ')}` : undefined}>
+          <span className={`dot ${tone}`} />
+          CI {checks.state}
+        </span>
+      )}
+      {task.pr_review && <span>· {REVIEW_LABEL[task.pr_review]}</span>}
+      {task.pr_comments > 0 && <span>· {task.pr_comments} comment{task.pr_comments > 1 ? 's' : ''}</span>}
+    </div>
+  )
+}
+
 export function TasksPanel({ repo }: { repo: string }) {
   const tasks = useApp((s) => s.tasks).filter((t) => t.repo === repo && t.status !== 'discarded')
   const workspace = useApp((s) => s.workspace)
@@ -99,6 +124,16 @@ export function TasksPanel({ repo }: { repo: string }) {
     }
   }
 
+  // Hand the PR's review comments or failing checks back to the task as a follow-up.
+  async function handBack(t: Task, what: 'review' | 'checks') {
+    try {
+      await (what === 'review' ? api.addressReview(t.id) : api.fixChecks(t.id))
+      showInfo(what === 'review' ? 'The task is addressing the review' : 'The task is fixing the checks')
+    } catch (e) {
+      showError(e)
+    }
+  }
+
   async function discard(t: Task) {
     if (!confirm(`Discard "${t.title}"? This deletes its worktree and the branch ${t.branch}.`)) return
     if (workspace?.task === t.id) setWorkspace({ repo: t.repo, task: null })
@@ -108,6 +143,17 @@ export function TasksPanel({ repo }: { repo: string }) {
   return (
     <div className="panel-body">
       <TaskNotices />
+      {tasks.some((t) => t.pr_state === 'open') && (
+        <div className="pad">
+          <button
+            className="btn sm"
+            onClick={() => api.syncPullRequests().then(() => showInfo('Checked the pull requests'), showError)}
+            title="Check the tasks' pull requests on GitHub now (otherwise every few minutes)"
+          >
+            Check PRs now
+          </button>
+        </div>
+      )}
       {tasks.length === 0 && (
         <p className="pad faint small">
           No tasks. Describe a change in a chat linked to this repo and the agent starts a task in its own git worktree.
@@ -127,6 +173,7 @@ export function TasksPanel({ repo }: { repo: string }) {
             {t.error && <div className="error-text small">{t.error}</div>}
             {t.timing && <div className="faint small" title="Time per phase">{t.timing}</div>}
             {t.finish_error && !merged && <div className="warn-text small">{t.finish_error}</div>}
+            <PullRequestState task={t} />
             <div className="task-actions">
               <button className="btn sm" onClick={() => openTab({ id: tabId.task(t.id), kind: 'task', taskId: t.id })}>
                 Log
@@ -162,6 +209,16 @@ export function TasksPanel({ repo }: { repo: string }) {
                 >
                   {t.pr_state === 'compare' ? 'Compare page' : 'Pull request'} <ExternalLink size={12} />
                 </a>
+              )}
+              {SETTLED_STATUSES.has(t.status) && t.pr_state === 'open' && t.pr_checks?.state === 'failing' && (
+                <button className="btn sm" onClick={() => handBack(t, 'checks')} title="Have the task find out why CI failed and fix it">
+                  Fix CI
+                </button>
+              )}
+              {SETTLED_STATUSES.has(t.status) && t.pr_state === 'open' && t.pr_comments > 0 && (
+                <button className="btn sm" onClick={() => handBack(t, 'review')} title="Have the task work through the PR's review comments">
+                  Address review
+                </button>
               )}
               {!active && !merged && <button className="btn sm danger" onClick={() => discard(t)} disabled={opening[t.id]}>Discard</button>}
             </div>

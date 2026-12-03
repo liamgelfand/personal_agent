@@ -83,6 +83,9 @@ http://127.0.0.1:5173.
   too, with `follow_up_task`). At most `max_parallel_tasks` tasks (default 2) work at once; the
   rest wait in a queue. Before anything is pushed, the added lines are scanned for credentials
   (private keys, GitHub/AWS/Anthropic/OpenAI/Slack/Google/Stripe keys); a hit stops the push.
+- **Pull requests**: every `pr_sync_minutes` (default 5) the server checks task PRs on GitHub. A PR
+  merged there retires its task and removes the worktree; the task card shows CI and review state,
+  and **Fix CI** / **Address review** hand failing checks or review comments back to the task.
 - **Approvals**: commits, pushes, package installs, and similar commands pause the agent until
   you allow or deny them. **Always allow** stops asking for that kind of action; the shield button
   in the top bar lists what you allowed and takes it back.

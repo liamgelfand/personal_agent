@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from personal_agent import gitops
+from personal_agent import github, gitops
 from personal_agent.admin import classify
 from personal_agent.chat import attach_mentions, touched_projects
 from personal_agent.checkpoints import Checkpoint, CheckpointError, Checkpoints
@@ -201,7 +201,7 @@ def finishing(tmp_path, repo, monkeypatch):
             raise reply
         return reply
 
-    monkeypatch.setattr(tasks_mod, "_gh", fake_gh)
+    monkeypatch.setattr(github, "gh", fake_gh)
     store = Store(tmp_path / "t.db")
     manager = tasks_mod.TaskManager(Config(repos=[Repo(name="r", path=repo, access=Access.WRITE)]), store, Bus())
 
@@ -327,7 +327,6 @@ async def test_finish_needs_an_origin_remote(finishing):
 
 
 async def test_concurrent_finish_runs_open_one_pr(finishing, monkeypatch):
-    from personal_agent import tasks as tasks_mod
 
     f = finishing
     created = []
@@ -339,7 +338,7 @@ async def test_concurrent_finish_runs_open_one_pr(finishing, monkeypatch):
         created.append("https://github.com/octo/demo/pull/9")
         return created[-1]
 
-    monkeypatch.setattr(tasks_mod, "_gh", slow_gh)
+    monkeypatch.setattr(github, "gh", slow_gh)
     wt = await f.add("t8", "agent/twice")
     (wt / "app.py").write_text("changed\n", newline="")
     first, second = await asyncio.gather(f.manager.open_pr("t8"), f.manager.open_pr("t8"))
@@ -363,7 +362,6 @@ async def test_open_pr_with_open_findings_is_a_draft_listing_them(finishing):
 
 
 async def test_merge_and_discard_wait_for_a_running_finish(finishing, monkeypatch):
-    from personal_agent import tasks as tasks_mod
 
     f = finishing
     order = []
@@ -373,7 +371,7 @@ async def test_merge_and_discard_wait_for_a_running_finish(finishing, monkeypatc
         order.append(f"gh {args[1]}")
         return "" if args[1] == "list" else "https://github.com/octo/demo/pull/3"
 
-    monkeypatch.setattr(tasks_mod, "_gh", slow_gh)
+    monkeypatch.setattr(github, "gh", slow_gh)
     for task_id, branch in (("m", "agent/merge-me"), ("d", "agent/discard-me")):
         wt = await f.add(task_id, branch)
         (wt / "app.py").write_text("changed\n", newline="")

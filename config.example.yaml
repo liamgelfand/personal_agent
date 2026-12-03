@@ -32,6 +32,9 @@ max_turns: 60
 max_review_rounds: 2
 # Tasks that work at the same time; more wait in a queue. Each one runs Claude sessions on your plan.
 max_parallel_tasks: 2
+# Check task PRs on GitHub this often: a merged PR retires its task, and CI results and review
+# comments show up on the task, ready to hand back to it. 0 turns it off. Needs gh.
+pr_sync_minutes: 5
 port: 8765
 # Closing the app window leaves the server running so agents can finish. It stops itself after this
 # many minutes with no window open and no agent work running (0 = never; ignored with remote access on).

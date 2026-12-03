@@ -15,6 +15,7 @@ from .chat import ChatManager
 from .checkpoints import Checkpoints
 from .config import load_config
 from .notify import Notifier
+from .prsync import PrSync
 from .store import Store
 from .tasks import TaskManager
 from .terminal import Terminals
@@ -35,6 +36,7 @@ admin = Admin(bus)
 checkpoints = Checkpoints(store)
 tasks = TaskManager(config, store, bus)
 chats = ChatManager(config, store, bus, tasks, checkpoints)
+pr_sync = PrSync(config, store, bus, tasks)
 terminals = Terminals()
 reviews_running: set[str] = set()  # workspace keys with a review in progress
 # Remote access means devices may connect at any time, so the server stays up for them.

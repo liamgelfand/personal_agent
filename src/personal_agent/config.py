@@ -87,6 +87,8 @@ class Config(BaseModel):
     max_review_rounds: int = Field(2, ge=1)
     # Task pipelines working at once; more wait as "queued" (each runs Claude sessions on your plan).
     max_parallel_tasks: int = Field(2, ge=1)
+    # How often to check task PRs on GitHub (merged? CI? reviews?). 0 turns it off.
+    pr_sync_minutes: float = Field(5, ge=0)
     port: int = 8765
     # Stop the background server after this many minutes with no app window open and no agent work
     # running; opening the app starts it again. 0 keeps it running. Ignored while remote access is on.

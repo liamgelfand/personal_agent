@@ -51,7 +51,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     resume_attempts INTEGER NOT NULL DEFAULT 0,
     timing TEXT,               -- per-phase durations once finished, e.g. "implement 9m, review 5m"
     pr_url TEXT,
-    pr_state TEXT,             -- 'open': gh opened the PR; 'compare': pr_url is GitHub's compare page
+    pr_state TEXT,             -- open, compare (pr_url is GitHub's compare page), merged or closed (on GitHub)
+    pr_checks TEXT,            -- JSON {state: passing|failing|pending, failed: [check names]}, from PR sync
+    pr_review TEXT,            -- GitHub's review decision: APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED
+    pr_comments INTEGER NOT NULL DEFAULT 0,  -- review feedback on the PR (comments and reviews)
     finish_error TEXT,         -- why the push/PR after review failed; the task stays ready
     follow_up TEXT,            -- the follow-up instruction being worked on (see TaskManager.follow_up)
     error TEXT,
@@ -128,6 +131,20 @@ def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+# Task columns stored as JSON text and handed out decoded.
+TASK_JSON_COLUMNS = ("pr_checks",)
+
+
+def _task(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    task = dict(row)
+    for column in TASK_JSON_COLUMNS:
+        if task[column] is not None:
+            task[column] = json.loads(task[column])
+    return task
+
+
 class Store:
     def __init__(self, path: Path = DB_PATH):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -158,6 +175,9 @@ class Store:
             ("pr_state", "TEXT"),
             ("finish_error", "TEXT"),
             ("follow_up", "TEXT"),  # the follow-up instruction a running pipeline is working on
+            ("pr_checks", "TEXT"),
+            ("pr_review", "TEXT"),
+            ("pr_comments", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in task_columns:
                 with self.db:
@@ -267,7 +287,7 @@ class Store:
         return self.task(fields["id"])
 
     def task(self, task_id: str) -> dict[str, Any] | None:
-        return _row(self.db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
+        return _task(self.db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone())
 
     def tasks(self, repo: str | None = None) -> list[dict[str, Any]]:
         if repo:
@@ -276,9 +296,12 @@ class Store:
             )
         else:
             rows = self.db.execute("SELECT * FROM tasks WHERE status != 'discarded' ORDER BY created_at DESC")
-        return [dict(r) for r in rows]
+        return [_task(r) for r in rows]
 
     def update_task(self, task_id: str, **fields: Any) -> dict[str, Any] | None:
+        for column in TASK_JSON_COLUMNS:
+            if fields.get(column) is not None:
+                fields[column] = json.dumps(fields[column])
         fields["updated_at"] = time.time()
         cols = ", ".join(f"{k} = ?" for k in fields)
         with self.db:
