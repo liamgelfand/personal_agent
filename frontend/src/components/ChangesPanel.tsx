@@ -1,7 +1,8 @@
-import { Check, CircleAlert, GitBranch, LoaderCircle, MessageSquareText, Minus, Plus, Undo2, X } from 'lucide-react'
+import { Check, CircleAlert, LoaderCircle, MessageSquareText, Minus, Plus, Undo2, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
 import { formatComments } from '../diffComments'
+import { GitBar, History } from './GitBar'
 import { send } from '../socket'
 import { tabId, useApp } from '../store'
 import { wsKey } from '../types'
@@ -188,10 +189,7 @@ export function ChangesPanel({ ws }: { ws: WorkspaceRef }) {
   const review = reviewState?.review
   return (
     <div className="panel-body">
-      <div className="branch">
-        <GitBranch size={13} />
-        <span className="ellipsis mono">{status?.branch.split('...')[0] ?? ''}</span>
-      </div>
+      <GitBar ws={ws} />
 
       {readOnly ? (
         <p className="pad faint small">Read-only repo. You can review diffs; staging and commits are disabled.</p>
@@ -233,6 +231,8 @@ export function ChangesPanel({ ws }: { ws: WorkspaceRef }) {
       </section>
 
       <DiffComments ws={ws} />
+
+      <History ws={ws} />
 
       <section className="review">
         <h3 className="section-title">

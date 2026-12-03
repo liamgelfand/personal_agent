@@ -226,6 +226,12 @@ svg { flex-shrink: 0; }
 }
 .section-title .text-btn { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; }
 .branch { display: flex; align-items: center; gap: 6px; padding: 12px 12px 4px; color: var(--text-2); font-size: 12px; }
+/* The checkout's branch picker and fetch / pull / push (GitBar). */
+.git-bar { display: flex; align-items: center; gap: 6px; padding: 10px 12px 4px; color: var(--text-2); font-size: 12px; }
+.git-bar .branch-select { height: 24px; font-size: 12px; padding: 0 4px; min-width: 0; max-width: 60%; }
+.git-bar .small { display: inline-flex; align-items: center; gap: 1px; }
+.section-title.clickable { cursor: pointer; user-select: none; }
+.commit-detail { margin: 0 12px 8px; padding: 8px; font-size: 11px; white-space: pre-wrap; background: var(--surface-2); border-radius: 6px; max-height: 280px; overflow: auto; }
 .commit-box { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px 4px; }
 .commit-box textarea { resize: vertical; padding: 8px 10px; min-height: 56px; }
 

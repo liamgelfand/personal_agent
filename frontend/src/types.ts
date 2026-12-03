@@ -94,6 +94,10 @@ export type ModelChoices = { default: string; choices: string[] }
 // An image pasted into the composer, not sent yet.
 export type ImageUpload = { media_type: string; data: string; url: string }
 
+export type Branch = { name: string; upstream: string | null; ahead: number; behind: number }
+export type BranchState = { current: string | null; branches: Branch[] }
+export type Commit = { sha: string; short: string; author: string; time: number; subject: string }
+
 export type FileStatus = {
   path: string
   index: string

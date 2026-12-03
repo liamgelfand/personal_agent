@@ -85,6 +85,8 @@ http://127.0.0.1:5173.
   unstaged diff the right side is the file itself: revert a hunk with its arrow (or edit it) and save
   with Ctrl+S. Right-click a line and choose **Comment for the agent** (Ctrl+Alt+M) to collect
   comments; **Send** hands them to the task (as a follow-up) or, in a main checkout, to the open chat.
+  The top of the panel switches or creates branches and fetches, pulls (fast-forward only) and
+  pushes the current branch; **History** lists recent commits with their changed files.
 - **Tasks**: follow a task's log, open its worktree, stop it, merge it into your checkout,
   open a pull request, or discard it. Under a finished task's log, ask it for more: it continues
   in the same worktree, is reviewed again, and pushes to the same PR (the orchestrator can do this

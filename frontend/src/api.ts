@@ -1,5 +1,5 @@
 import type {
-  AdminState, AgentEvent, ApprovalRules, ModelChoices, AuthStatus, Conversation, GitStatus, Mode, RemoteInfo, Repo, Review, SearchMatch, Task,
+  AdminState, AgentEvent, ApprovalRules, BranchState, Commit, ModelChoices, AuthStatus, Conversation, GitStatus, Mode, RemoteInfo, Repo, Review, SearchMatch, Task,
   WorkspaceRef,
 } from './types'
 
@@ -88,6 +88,12 @@ export const api = {
     ),
   gitAction: (ws: WorkspaceRef, action: 'stage' | 'unstage' | 'discard', paths: string[]) =>
     request('POST', `/api/git/${action}?${wsQuery(ws)}`, { paths }),
+  branches: (ws: WorkspaceRef) => request<BranchState>('GET', `/api/git/branches?${wsQuery(ws)}`),
+  log: (ws: WorkspaceRef) => request<Commit[]>('GET', `/api/git/log?${wsQuery(ws)}`),
+  showCommit: (ws: WorkspaceRef, sha: string) => request<{ text: string }>('GET', `/api/git/show?${wsQuery(ws, { sha })}`),
+  switchBranch: (ws: WorkspaceRef, branch: string, create: boolean) =>
+    request('POST', `/api/git-switch?${wsQuery(ws)}`, { branch, create }),
+  gitRemote: (ws: WorkspaceRef, op: 'fetch' | 'pull' | 'push') => request('POST', `/api/git-remote/${op}?${wsQuery(ws)}`),
   commit: (ws: WorkspaceRef, message: string) =>
     request<{ sha: string }>('POST', `/api/git-commit?${wsQuery(ws)}`, { message }),
 

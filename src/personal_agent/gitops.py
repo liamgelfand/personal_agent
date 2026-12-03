@@ -147,6 +147,72 @@ async def commit(root: Path, message: str) -> str:
     return (await git(root, "rev-parse", "--short", "HEAD")).strip()
 
 
+# The git panel: remotes, branches and history of a checkout.
+
+_TRACK = re.compile(r"(ahead|behind) (\d+)")
+_SHA = re.compile(r"^[0-9a-f]{4,40}$")
+_BRANCH_NAME = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)[\w./-]+(?<![./])$")
+LOG_LIMIT = 50
+
+
+async def fetch(root: Path) -> None:
+    await git(root, "fetch", "--prune", "origin", env=NO_PROMPT, timeout=PUSH_TIMEOUT_S)
+
+
+async def pull(root: Path) -> str:
+    """Fast-forward the current branch to its upstream; refuses (rather than merges) when they diverged."""
+    return await git(root, "pull", "--ff-only", env=NO_PROMPT, timeout=PUSH_TIMEOUT_S)
+
+
+async def push(root: Path) -> str:
+    """Push the current branch to origin under the same name, setting it as the upstream."""
+    branch = (await git(root, "branch", "--show-current")).strip()
+    if not branch:
+        raise GitError("not on a branch (detached HEAD), so there is nothing to push")
+    return await git(root, "push", "-u", "origin", f"refs/heads/{branch}:refs/heads/{branch}",
+                     env=NO_PROMPT, timeout=PUSH_TIMEOUT_S)
+
+
+async def branches(root: Path) -> dict[str, Any]:
+    """Local branches with their upstream and how far ahead/behind it they are, and the current one."""
+    out = await git(root, "for-each-ref", "--sort=-committerdate",
+                    "--format=%(refname:short)%00%(upstream:short)%00%(upstream:track)", "refs/heads")
+    found = []
+    for line in out.splitlines():
+        name, upstream, track = (line.split("\0") + ["", ""])[:3]
+        counts = {kind: int(n) for kind, n in _TRACK.findall(track)}
+        found.append({"name": name, "upstream": upstream or None,
+                      "ahead": counts.get("ahead", 0), "behind": counts.get("behind", 0)})
+    current = (await git(root, "branch", "--show-current")).strip() or None
+    return {"current": current, "branches": found}
+
+
+async def switch(root: Path, branch: str, create: bool = False) -> None:
+    """Check out another branch (or create it from HEAD). Git refuses if uncommitted changes would be lost."""
+    if not _BRANCH_NAME.match(branch):
+        raise GitError(f"not a valid branch name: {branch!r}")
+    await git(root, "switch", *(["-c"] if create else []), branch)
+
+
+async def log(root: Path, limit: int = LOG_LIMIT) -> list[dict[str, Any]]:
+    """The newest commits on the current branch."""
+    if not await has_commits(root):
+        return []
+    out = await git(root, "log", f"-n{limit}", "--format=%H%x00%h%x00%an%x00%at%x00%s")
+    commits = []
+    for line in out.splitlines():
+        sha, short, author, at, subject = line.split("\0", 4)
+        commits.append({"sha": sha, "short": short, "author": author, "time": int(at), "subject": subject})
+    return commits
+
+
+async def show_commit(root: Path, sha: str) -> str:
+    """A commit's message and the files it changed (with line counts)."""
+    if not _SHA.match(sha):
+        raise GitError(f"not a commit id: {sha!r}")
+    return await git(root, "show", "--stat", "--format=%H%n%an <%ae>%n%ad%n%n%B", "--no-color", sha)
+
+
 async def staged_diff(root: Path) -> str:
     return await git(root, "diff", "--cached")
 
