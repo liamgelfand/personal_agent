@@ -1,4 +1,4 @@
-import { ArrowUp, History as HistoryIcon, LoaderCircle, Search, Square, SquarePen } from 'lucide-react'
+import { ArrowUp, Archive, History as HistoryIcon, LoaderCircle, Search, Square, SquarePen, X } from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -6,7 +6,7 @@ import { api } from '../api'
 import { fuzzyFilter } from '../fuzzy'
 import { send } from '../socket'
 import { useApp } from '../store'
-import type { Conversation, Mode } from '../types'
+import type { AgentEvent, Conversation, ImageUpload, Mode } from '../types'
 import { ChatTabs } from './ChatTabs'
 import { EventView } from './EventList'
 import { markdownComponents } from '../markdown'
@@ -140,6 +140,53 @@ function History({ onPick }: { onPick: () => void }) {
   )
 }
 
+const MAX_IMAGES = 5 // per message, as the server allows
+
+// Images from a paste or drop, read for sending (base64) and previewing (object URL).
+async function readImages(files: Iterable<File>): Promise<ImageUpload[]> {
+  const images = [...files].filter((f) => f.type.startsWith('image/'))
+  return Promise.all(
+    images.map(
+      (file) =>
+        new Promise<ImageUpload>((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => {
+            const data = String(reader.result).split(',', 2)[1] ?? ''
+            resolve({ media_type: file.type, data, url: URL.createObjectURL(file) })
+          }
+          reader.onerror = () => reject(reader.error)
+          reader.readAsDataURL(file)
+        }),
+    ),
+  )
+}
+
+// How full the chat's context window was after the last reply, and what the chat has cost so far.
+function ContextMeter({ events }: { events: AgentEvent[] }) {
+  const results = events.filter((e): e is Extract<AgentEvent, { type: 'result' }> => e.type === 'result')
+  const cost = results.reduce((sum, r) => sum + (r.cost_usd ?? 0), 0)
+  const last = [...results].reverse().find((r) => r.context_tokens && r.context_window)
+  // A compaction after that reply started a new session, so its size no longer applies.
+  const compactedSince = last && events.lastIndexOf(last) < events.map((e) => e.type).lastIndexOf('compacted')
+  if (!results.length) return null
+  const share = last && !compactedSince ? last.context_tokens! / last.context_window! : null
+  return (
+    <span
+      className="context-meter"
+      title={`${share != null ? `Context: ${last!.context_tokens!.toLocaleString()} of ${last!.context_window!.toLocaleString()} tokens. ` : ''}`
+        + `This chat: $${cost.toFixed(2)} API-equivalent (billed to your plan).`}
+    >
+      {share != null && (
+        <span className="usage-bar">
+          <span className={`usage-fill ${share > 0.8 ? 'hot' : ''}`} style={{ width: `${Math.min(100, share * 100)}%` }} />
+        </span>
+      )}
+      {share != null && <span className="num">{Math.round(share * 100)}%</span>}
+      <span className="num faint">${cost.toFixed(2)}</span>
+    </span>
+  )
+}
+
 // Unsent composer text per conversation, so it survives switching chats.
 const drafts = new Map<string, string>()
 
@@ -148,6 +195,8 @@ function ConversationView({ id }: { id: string }) {
   const events = useApp((s) => s.convEvents[id])
   const streaming = useApp((s) => s.streaming[id])
   const busy = useApp((s) => !!s.busyConvs[id])
+  const queued = useApp((s) => s.queuedMessages[id] ?? [])
+  const models = useApp((s) => s.models)
   const repos = useApp((s) => s.repos)
   const showError = useApp((s) => s.showError)
   const [draft, setDraftState] = useState(() => drafts.get(id) ?? '')
@@ -156,6 +205,7 @@ function ConversationView({ id }: { id: string }) {
     else drafts.delete(id)
     setDraftState(text)
   }
+  const [images, setImages] = useState<ImageUpload[]>([])
   const bottom = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   // @mentions are workspace paths ("project/path"), independent of what the explorer shows:
@@ -201,12 +251,50 @@ function ConversationView({ id }: { id: string }) {
 
   if (!conv) return null
 
+  // While the agent works, a message is queued and runs when the current turn ends.
   function submit() {
     const prompt = draft.trim()
-    if (!prompt || busy) return
-    if (!send({ type: 'chat', conversation_id: id, prompt })) return showError('Not connected to the server')
+    if (!prompt) return
+    const sent = send({
+      type: 'chat', conversation_id: id, prompt,
+      images: images.map(({ media_type, data }) => ({ media_type, data })),
+    })
+    if (!sent) return showError('Not connected to the server')
+    images.forEach((image) => URL.revokeObjectURL(image.url))
+    setImages([])
     setDraft('')
     setMention(null)
+  }
+
+  async function attach(files: Iterable<File>) {
+    try {
+      const added = await readImages(files)
+      if (images.length + added.length > MAX_IMAGES) showError(`At most ${MAX_IMAGES} images per message`)
+      setImages((current) => [...current, ...added].slice(0, MAX_IMAGES))
+    } catch (e) {
+      showError(e)
+    }
+  }
+
+  function unattach(index: number) {
+    URL.revokeObjectURL(images[index].url)
+    setImages((current) => current.filter((_, i) => i !== index))
+  }
+
+  async function setModel(model: string) {
+    try {
+      await api.updateConversation(id, { model })
+    } catch (e) {
+      showError(e)
+    }
+  }
+
+  async function compact() {
+    const ok = confirm(
+      'Compact this chat?\n\nThe agent continues from a summary of it instead of the whole history, which frees '
+        + 'up its context window. The transcript here stays as it is.',
+    )
+    if (ok) await api.compactConversation(id).catch(showError)
   }
 
   function trackMention(el: HTMLTextAreaElement) {
@@ -258,6 +346,31 @@ function ConversationView({ id }: { id: string }) {
             </button>
           ))}
         </div>
+        {models && (
+          <select
+            className="model-select"
+            aria-label="Model"
+            title="The model this chat runs on (from its next message)"
+            value={conv.model ?? ''}
+            onChange={(e) => setModel(e.target.value)}
+          >
+            <option value="">{models.default} (default)</option>
+            {models.choices.filter((m) => m !== models.default).map((m) => (
+              <option key={m} value={m}>{m}</option>
+            ))}
+          </select>
+        )}
+        <div className="spacer" />
+        <ContextMeter events={events ?? []} />
+        <button
+          className="icon-btn"
+          onClick={compact}
+          disabled={busy || !(events ?? []).some((e) => e.type === 'user')}
+          title="Compact: continue from a summary, freeing up the context window"
+          aria-label="Compact conversation"
+        >
+          <Archive size={14} />
+        </button>
       </div>
       <div className="transcript no-scrollbar">
         {(events ?? []).length === 0 && !busy && (
@@ -280,6 +393,23 @@ function ConversationView({ id }: { id: string }) {
         )}
         <div ref={bottom} />
       </div>
+      {queued.length > 0 && (
+        <div className="queued" aria-label="Queued messages">
+          {queued.map((q, i) => (
+            <div key={i} className="queued-item">
+              <span className="faint small">Next</span>
+              <span className="ellipsis">{q.prompt}{q.images ? ` (+${q.images} image${q.images > 1 ? 's' : ''})` : ''}</span>
+              <button
+                className="icon-btn"
+                onClick={() => send({ type: 'unqueue', conversation_id: id, index: i })}
+                aria-label="Remove queued message"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="composer-wrap">
         <form
           className="composer"
@@ -317,6 +447,18 @@ function ConversationView({ id }: { id: string }) {
             }}
             onClick={(e) => trackMention(e.currentTarget)}
             onBlur={() => setMention(null)}
+            onPaste={(e) => {
+              const files = [...e.clipboardData.files]
+              if (files.some((f) => f.type.startsWith('image/'))) {
+                e.preventDefault()
+                void attach(files)
+              }
+            }}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault()
+              void attach(e.dataTransfer.files)
+            }}
             onKeyDown={(e) => {
               if (suggestions.length) {
                 if (e.key === 'ArrowDown') return (e.preventDefault(), setPick((i) => (i + 1) % suggestions.length))
@@ -329,30 +471,47 @@ function ConversationView({ id }: { id: string }) {
                 submit()
               }
             }}
-            placeholder={busy ? 'The agent is working' : conv.mode === 'chat' ? 'Discuss an idea' : 'Describe what to do'}
+            placeholder={busy ? 'The agent is working. A message sent now runs next' : conv.mode === 'chat' ? 'Discuss an idea' : 'Describe what to do'}
             rows={3}
           />
+          {images.length > 0 && (
+            <div className="attachments pending">
+              {images.map((image, i) => (
+                <span key={image.url} className="thumb-wrap">
+                  <img className="thumb" src={image.url} alt={`Image ${i + 1} to send`} />
+                  <button type="button" className="thumb-remove" onClick={() => unattach(i)} aria-label="Remove image">
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <div className="composer-foot">
             <span className="faint small">
               {conv.mode === 'chat' ? 'Chat mode' : 'Agent mode'}
-              {repos.length ? ' · @ to mention a file' : ''}
+              {repos.length ? ' · @ to mention a file' : ''} · paste images
             </span>
             <div className="spacer" />
-            {busy ? (
+            {busy && (
               <button
                 type="button"
                 className="send-btn stop"
                 onClick={() => send({ type: 'stop', conversation_id: id })}
-                title="Stop"
+                title="Stop (also drops queued messages)"
                 aria-label="Stop"
               >
                 <Square size={11} fill="currentColor" />
               </button>
-            ) : (
-              <button type="submit" className="send-btn" disabled={!draft.trim()} title="Send" aria-label="Send">
-                <ArrowUp size={15} />
-              </button>
             )}
+            <button
+              type="submit"
+              className="send-btn"
+              disabled={!draft.trim()}
+              title={busy ? 'Queue: runs when the current turn ends' : 'Send'}
+              aria-label={busy ? 'Queue message' : 'Send'}
+            >
+              <ArrowUp size={15} />
+            </button>
           </div>
         </form>
       </div>

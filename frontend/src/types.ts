@@ -12,6 +12,7 @@ export type Conversation = {
   repo: string | null
   mode: Mode
   session_id: string | null
+  model: string | null // null: the configured orchestrator model
   created_at: number
   updated_at: number
   busy?: boolean
@@ -66,10 +67,14 @@ export type Review = {
 
 // Persisted conversation/task events plus live-only ones.
 export type AgentEvent =
-  | { type: 'user'; text: string }
+  | { type: 'user'; text: string; images?: string[] } // images: attachment ids
   | { type: 'text'; agent: string; text: string }
   | { type: 'tool'; agent: string; name: string; summary: string; subagent: string | null }
-  | { type: 'result'; is_error: boolean; num_turns: number; cost_usd: number | null; errors: string[] | null }
+  | {
+      type: 'result'; is_error: boolean; num_turns: number; cost_usd: number | null; errors: string[] | null
+      context_tokens?: number | null; context_window?: number | null // how full the context window got
+    }
+  | { type: 'compacted'; text: string } // the chat's session was replaced by this summary
   | { type: 'task_link'; task_id: string; title: string }
   | { type: 'review'; agent: string; review: Review }
   | { type: 'error'; message: string }
@@ -80,6 +85,14 @@ export type AgentEvent =
   | { type: 'timing'; text: string; summary: string }
   | { type: 'finished'; text: string; url: string; pr_state: 'open' | 'compare' }
   | { type: 'checkpoint'; id: string; files: string[]; restored?: boolean }
+
+// A message sent while the chat was busy, waiting to run.
+export type QueuedMessage = { prompt: string; images: number }
+
+export type ModelChoices = { default: string; choices: string[] }
+
+// An image pasted into the composer, not sent yet.
+export type ImageUpload = { media_type: string; data: string; url: string }
 
 export type FileStatus = {
   path: string

@@ -1,7 +1,7 @@
 // One WebSocket for all live events (see src/personal_agent/server.py). Reconnects on drop.
 import { notify } from './notify'
 import { hasUnsavedEdits, useApp } from './store'
-import type { AdminState, AgentEvent, Approval, ApprovalRules, Conversation, Review, Task } from './types'
+import type { AdminState, AgentEvent, Approval, ApprovalRules, Conversation, QueuedMessage, Review, Task } from './types'
 
 type ServerEvent = { type: string; [key: string]: unknown }
 
@@ -10,7 +10,7 @@ let retry = 0
 
 const PERSISTED = new Set([
   'user', 'text', 'tool', 'result', 'task_link', 'review', 'error', 'warning', 'stopped', 'resumed', 'checkpoint',
-  'finished',
+  'finished', 'compacted',
 ])
 
 function append(map: Record<string, AgentEvent[]>, key: string, event: AgentEvent) {
@@ -44,6 +44,9 @@ function handle(e: ServerEvent) {
           notify('Agent replied', s.conversations.find((c) => c.id === conv)?.title ?? 'Chat', conv)
         }
       }
+      return
+    case 'chat_queue':
+      if (conv) set({ queuedMessages: { ...s.queuedMessages, [conv]: e.queue as QueuedMessage[] } })
       return
     case 'conversation_updated': {
       const c = e.conversation as Conversation

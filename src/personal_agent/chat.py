@@ -13,6 +13,7 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions, create_sdk_mcp_server, get_session_messages, tool
 
+from . import attachments
 from .agents import (
     CHAT_MODE_PROMPT,
     CONTEXT_SCRATCH,
@@ -37,6 +38,15 @@ TASK_TOOLS = ["mcp__workspace__start_task", "mcp__workspace__list_tasks", "mcp__
 CHAT_TOOLS = ["Read", "Grep", "Glob", "WebSearch", "WebFetch", "Agent", "Task"]
 CHAT_BLOCKED = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "TodoWrite", *TASK_TOOLS]
 RECAP_CHARS = 12_000
+COMPACT_INPUT_CHARS = 100_000  # how much of a long chat the compaction summary is written from
+COMPACT_SYSTEM = "You summarize conversations so the work can continue in a fresh session without them."
+COMPACT_PROMPT = """\
+Summarize this conversation between a user and a coding agent so the agent can carry on without it.
+Keep: the goals, decisions made and why, projects and files involved, tasks started, what is done, what
+is still open, and anything the user asked to keep in mind. Drop greetings, dead ends, and detail that
+can be re-read from the code. Use short bullet points, at most about 400 words.
+
+{transcript}"""
 MENTION = re.compile(r"(?<![\w@])@([\w.\-/]+[\w])")
 MENTION_FILE_LIMIT = 100_000
 MENTION_TOTAL_LIMIT = 300_000
@@ -56,6 +66,8 @@ START_TASK_SCHEMA = {
     },
     "required": ["repo", "title", "spec"],
 }
+# What a turn's result event keeps: how it ended, its cost, and how full the context window got.
+RESULT_FIELDS = ("type", "is_error", "num_turns", "cost_usd", "errors", "context_tokens", "context_window")
 # Claude Code refuses a truncating resume whose discarded range holds more than the dropped turn.
 FORK_REJECTED = "Resume rejected by --resume-drops-turn:"
 
@@ -68,7 +80,26 @@ class Rewind:
     warnings: list[str] = field(default_factory=list)
 
 
-def _recap(events: list[dict[str, Any]]) -> str:
+@dataclass
+class Queued:
+    """A message sent while the chat was busy; it runs when the current turn ends."""
+    prompt: str
+    images: list[str] = field(default_factory=list)  # attachment ids
+
+
+def _fresh_context(events: list[dict[str, Any]], limit: int = RECAP_CHARS) -> str:
+    """What a new agent session needs to know of the chat so far: the latest compaction summary and
+    the messages since, or else a recap of the messages."""
+    last = max((i for i, e in enumerate(events) if e["type"] == "compacted"), default=None)
+    if last is None:
+        return f"Earlier in this conversation:\n\n{_recap(events, limit)}"
+    context = f"Summary of this conversation so far:\n\n{events[last]['text']}"
+    if since := _recap(events[last + 1:], limit):
+        context += f"\n\nMessages since:\n\n{since}"
+    return context
+
+
+def _recap(events: list[dict[str, Any]], limit: int = RECAP_CHARS) -> str:
     """Plain-text transcript used when a conversation starts a fresh agent session (e.g. after a repo change)."""
     lines = []
     for e in events:
@@ -76,7 +107,7 @@ def _recap(events: list[dict[str, Any]]) -> str:
             lines.append(f"User: {e['text']}")
         elif e["type"] == "text" and e.get("agent") == "main":
             lines.append(f"Assistant: {e['text']}")
-    return "\n\n".join(lines)[-RECAP_CHARS:]
+    return "\n\n".join(lines)[-limit:]
 
 
 def _is_prompt(message: Any) -> bool:
@@ -137,16 +168,92 @@ class ChatManager:
         self.config, self.store, self.bus, self.tasks = config, store, bus, tasks
         self.checkpoints = checkpoints
         self.running: dict[str, asyncio.Task] = {}
+        self.queues: dict[str, list[Queued]] = {}  # messages waiting for the current turn to end
         SCRATCH_DIR.mkdir(parents=True, exist_ok=True)
 
     def busy(self) -> list[str]:
         return list(self.running)
 
-    def start(self, conv_id: str, prompt: str) -> bool:
+    def start(self, conv_id: str, prompt: str, images: list[str] | None = None) -> bool:
         if not prompt.strip() or conv_id in self.running or not self.store.conversation(conv_id):
             return False
-        self.running[conv_id] = asyncio.create_task(self._turn(conv_id, prompt))
+        self.running[conv_id] = asyncio.create_task(self._turn(conv_id, prompt, images=images or []))
         return True
+
+    async def submit(self, conv_id: str, prompt: str, images: list[str] | None = None) -> bool:
+        """Run a message now, or, while the chat is busy, queue it to run when the turn ends."""
+        if not prompt.strip() or not self.store.conversation(conv_id):
+            return False
+        if conv_id not in self.running:
+            return self.start(conv_id, prompt, images)
+        self.queues.setdefault(conv_id, []).append(Queued(prompt, images or []))
+        await self.publish_queue(conv_id)
+        return True
+
+    async def publish_queue(self, conv_id: str) -> None:
+        queue = [{"prompt": q.prompt, "images": len(q.images)} for q in self.queues.get(conv_id, [])]
+        await self.bus.publish({"type": "chat_queue", "conversation_id": conv_id, "queue": queue})
+
+    async def unqueue(self, conv_id: str, index: int) -> None:
+        queue = self.queues.get(conv_id, [])
+        if 0 <= index < len(queue):
+            queue.pop(index)
+            await self.publish_queue(conv_id)
+
+    async def cancel(self, conv_id: str) -> None:
+        """The Stop button: stop the running turn and drop the messages queued behind it."""
+        if self.queues.pop(conv_id, None):
+            await self.publish_queue(conv_id)
+        self.stop(conv_id)
+
+    def _start_next(self, conv_id: str) -> None:
+        if (queue := self.queues.get(conv_id)) and conv_id not in self.running:
+            queued = queue.pop(0)
+            if not queue:
+                del self.queues[conv_id]
+            asyncio.create_task(self.publish_queue(conv_id))
+            self.start(conv_id, queued.prompt, queued.images)
+
+    def compact(self, conv_id: str) -> None:
+        """Replace the chat's agent session with a summary of it, to free up the context window.
+
+        The next message starts a new session that gets the summary (and any messages after it)
+        instead of the whole history. The transcript in the IDE stays as it was.
+        """
+        if conv_id in self.running:
+            raise ValueError("wait for the current turn to finish before compacting")
+        if not self.store.conversation(conv_id):
+            raise IndexError("no such conversation")
+        events = self.store.events(conversation_id=conv_id)
+        if not any(e["type"] in ("user", "text") for e in events):
+            raise ValueError("there is nothing to compact yet")
+        self.running[conv_id] = asyncio.create_task(self._compact(conv_id, events))
+
+    async def _compact(self, conv_id: str, events: list[dict[str, Any]]) -> None:
+        try:
+            await self.bus.publish({"type": "chat_status", "conversation_id": conv_id, "busy": True})
+            options = ClaudeAgentOptions(
+                model=self.config.models.orchestrator, system_prompt=COMPACT_SYSTEM,
+                tools=[], max_turns=1, setting_sources=[],
+            )
+            prompt = COMPACT_PROMPT.format(transcript=_fresh_context(events, COMPACT_INPUT_CHARS))
+            summary = None
+            async for event in run_agent(options, prompt, self.store, self.bus, "compact", conv_id):
+                if event["type"] == "result" and not event["is_error"]:
+                    summary = (event["result"] or "").strip() or None
+            if not summary:
+                await self._emit(conv_id, {"type": "error", "message": "Could not summarize the conversation."})
+                return
+            self.store.update_conversation(conv_id, session_id=None)
+            await self._emit(conv_id, {"type": "compacted", "text": summary})
+        except asyncio.CancelledError:
+            await self._emit(conv_id, {"type": "stopped"})
+        except Exception as exc:
+            await self._emit(conv_id, {"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+        finally:
+            self.running.pop(conv_id, None)
+            await self.bus.publish({"type": "chat_status", "conversation_id": conv_id, "busy": False})
+        self._start_next(conv_id)
 
     def stop(self, conv_id: str) -> bool:
         if job := self.running.get(conv_id):
@@ -156,6 +263,7 @@ class ChatManager:
 
     async def stop_and_wait(self, conv_id: str) -> None:
         """Stop a running turn and wait until it has finished writing its last events and checkpoint."""
+        self.queues.pop(conv_id, None)
         if job := self.running.get(conv_id):
             job.cancel()
             await asyncio.wait({job})
@@ -315,7 +423,7 @@ class ChatManager:
             add_dirs=[r.path for r in self.config.repos if r.path != cwd and cwd not in r.path.parents],
             setting_sources=["project"],
             settings=NO_ATTRIBUTION,
-            model=self.config.models.orchestrator,
+            model=conv.get("model") or self.config.models.orchestrator,
             max_turns=self.config.max_turns,
             include_partial_messages=True,
             resume=conv["session_id"],
@@ -351,7 +459,9 @@ class ChatManager:
             hooks=hooks,
         )
 
-    async def _turn(self, conv_id: str, prompt: str, rewind: Rewind | None = None) -> None:
+    async def _turn(
+        self, conv_id: str, prompt: str, rewind: Rewind | None = None, images: list[str] | None = None,
+    ) -> None:
         # Everything runs inside the try, so a failure or Stop at any point still clears "busy".
         history: list[dict[str, Any]] = []
         checkpoint: Checkpoint | None = None
@@ -368,6 +478,8 @@ class ChatManager:
                     {"type": "conversation_rewound", "conversation_id": conv_id, "index": rewind.index}
                 )
             user = {"type": "user", "text": prompt, "session_id": conv["session_id"], "prompt_uuid": str(uuid.uuid4())}
+            if images:
+                user["images"] = images
             user_id = await self._emit(conv_id, user)
             for warning in rewind.warnings if rewind else []:
                 await self._emit(conv_id, {"type": "warning", "message": warning})
@@ -384,10 +496,10 @@ class ChatManager:
             while True:
                 agent_prompt = mentioned
                 if not fork and not conv["session_id"] and history:
-                    agent_prompt = (
-                        f"Earlier in this conversation:\n\n{_recap(history)}\n\n---\n\nNew message:\n{agent_prompt}"
-                    )
-                if not await self._run(conv_id, self._options(conv, checkpoint, fork), agent_prompt, user, fork):
+                    agent_prompt = f"{_fresh_context(history)}\n\n---\n\nNew message:\n{agent_prompt}"
+                blocks = [attachments.content_block(i) for i in images or []]
+                options = self._options(conv, checkpoint, fork)
+                if not await self._run(conv_id, options, agent_prompt, user, fork, blocks):
                     break
                 # The CLI refused the fork before running anything. That is deterministic, so instead of
                 # retrying, start a fresh session with a recap of the kept messages.
@@ -410,6 +522,7 @@ class ChatManager:
             self.running.pop(conv_id, None)
             await self.bus.publish({"type": "chat_status", "conversation_id": conv_id, "busy": False})
         self._retitle(conv_id, first_turn=not history)
+        self._start_next(conv_id)
 
     def _retitle(self, conv_id: str, first_turn: bool) -> None:
         """Title the chat after its first turn, and again whenever it starts working in another
@@ -430,10 +543,11 @@ class ChatManager:
         asyncio.create_task(self._generate_title(conv_id, first, projects))
 
     async def _run(
-        self, conv_id: str, options: ClaudeAgentOptions, prompt: str, user: dict[str, Any], fork: dict[str, str] | None
+        self, conv_id: str, options: ClaudeAgentOptions, prompt: str, user: dict[str, Any],
+        fork: dict[str, str] | None, images: list[dict[str, Any]],
     ) -> bool:
         """Run a turn's agent query. Returns True if the CLI refused the fork (then nothing ran)."""
-        events = run_agent(options, prompt, self.store, self.bus, "chat", conv_id, user["prompt_uuid"])
+        events = run_agent(options, prompt, self.store, self.bus, "chat", conv_id, user["prompt_uuid"], images)
         try:
             async with aclosing(events):
                 async for event in events:
@@ -450,9 +564,7 @@ class ChatManager:
                             return True
                         user["session_id"] = event["session_id"]
                         self.store.update_conversation(conv_id, session_id=event["session_id"])
-                        await self._emit(conv_id, {
-                            k: event[k] for k in ("type", "is_error", "num_turns", "cost_usd", "errors")
-                        })
+                        await self._emit(conv_id, {k: event.get(k) for k in RESULT_FIELDS})
         except Exception as exc:
             if fork and FORK_REJECTED in str(exc):
                 return True

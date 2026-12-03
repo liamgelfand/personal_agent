@@ -552,7 +552,7 @@ class FakeAgent:
         self.reject_forks: str | None = None  # "raise" or "result": how the CLI refuses a fork
         self.hang = False  # stop after the first message, until cancelled
 
-    async def __call__(self, options, prompt, store, bus, kind, ref, prompt_uuid=None):
+    async def __call__(self, options, prompt, store, bus, kind, ref, prompt_uuid=None, images=None):
         if kind == "title":
             yield {"type": "result", "result": None, "is_error": False}
             return

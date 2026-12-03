@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS conversations (
     mode TEXT NOT NULL DEFAULT 'agent',  -- 'agent' (can change code) or 'chat' (discussion only)
     projects TEXT NOT NULL DEFAULT '[]', -- JSON list of projects the chat has worked in (titles only)
     title_locked INTEGER NOT NULL DEFAULT 0,  -- 1 once the user renamed it: titles stay theirs
+    model TEXT,                -- the model this chat runs on; NULL: models.orchestrator from config
     session_id TEXT,           -- Claude session to resume; cleared when the repo changes
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
@@ -165,6 +166,7 @@ class Store:
             ("mode", "TEXT NOT NULL DEFAULT 'agent'"),
             ("projects", "TEXT NOT NULL DEFAULT '[]'"),  # JSON list: projects the chat has worked in
             ("title_locked", "INTEGER NOT NULL DEFAULT 0"),  # 1 once the user renames it: no auto titles
+            ("model", "TEXT"),  # NULL: the configured orchestrator model
         ):
             if name not in columns:
                 with self.db:

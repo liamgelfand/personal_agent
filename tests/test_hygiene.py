@@ -113,7 +113,7 @@ async def test_deleting_a_running_chat_leaves_no_rows_behind(tmp_path, monkeypat
     store, manager, _ = checkpoints
     started = asyncio.Event()
 
-    async def hanging_agent(options, prompt, store, bus, kind, ref, prompt_uuid=None):
+    async def hanging_agent(options, prompt, store, bus, kind, ref, prompt_uuid=None, images=None):
         started.set()
         yield {"type": "session", "session_id": "s1"}
         await asyncio.Event().wait()

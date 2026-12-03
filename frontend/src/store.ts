@@ -3,7 +3,7 @@ import { api, ApiError } from './api'
 import * as chatTabList from './chatTabs'
 import { pruneDismissed } from './taskNotices'
 import type {
-  AdminState, AgentEvent, Approval, ApprovalRules, Conversation, MobileView, Mode, Repo, Review, SideTab, Tab, Task, UsageWindow,
+  AdminState, AgentEvent, Approval, ApprovalRules, Conversation, ModelChoices, QueuedMessage, MobileView, Mode, Repo, Review, SideTab, Tab, Task, UsageWindow,
   WorkspaceRef,
 } from './types'
 import { wsKey } from './types'
@@ -105,6 +105,9 @@ type State = {
   convEvents: Record<string, AgentEvent[]>
   streaming: Record<string, string>
   busyConvs: Record<string, boolean>
+  // Messages waiting for each chat's current turn to end (see ChatManager.submit).
+  queuedMessages: Record<string, QueuedMessage[]>
+  models: ModelChoices | null
   chatTabs: string[]
   unseenConvs: Record<string, boolean>
   // Every conversation seen, by id. Tabs and the open chat read from here, because `conversations`
@@ -174,6 +177,8 @@ export const useApp = create<State>((set, get) => ({
   convEvents: {},
   streaming: {},
   busyConvs: {},
+  queuedMessages: {},
+  models: null,
   chatTabs: [],
   unseenConvs: {},
   convCache: {},
@@ -206,14 +211,16 @@ export const useApp = create<State>((set, get) => ({
   terminalHeight: loadTerminalDock().height,
 
   async init() {
-    const [repos, conversations, tasks] = await Promise.all([api.repos(), api.conversations(), api.tasks()])
+    const [repos, conversations, tasks, models] = await Promise.all([
+      api.repos(), api.conversations(), api.tasks(), api.models(),
+    ])
     const busyConvs = Object.fromEntries(conversations.filter((c) => c.busy).map((c) => [c.id, true]))
     const saved = loadChatTabs()
     const ids = chatTabList.pruneChatTabs(saved.ids)
     const { gone, found } = await liveChatTabs(ids, conversations)
     const chatTabs = ids.filter((id) => !gone.includes(id))
     set((s) => ({
-      repos, conversations, tasks, busyConvs, chatTabs,
+      repos, conversations, tasks, models, busyConvs, chatTabs,
       convCache: cacheConvs(s.convCache, found),
       workspace: repos[0] ? { repo: repos[0].name, task: null } : null,
     }))

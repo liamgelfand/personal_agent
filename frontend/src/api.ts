@@ -1,5 +1,5 @@
 import type {
-  AdminState, AgentEvent, ApprovalRules, AuthStatus, Conversation, GitStatus, Mode, RemoteInfo, Repo, Review, SearchMatch, Task,
+  AdminState, AgentEvent, ApprovalRules, ModelChoices, AuthStatus, Conversation, GitStatus, Mode, RemoteInfo, Repo, Review, SearchMatch, Task,
   WorkspaceRef,
 } from './types'
 
@@ -49,11 +49,13 @@ export const api = {
   conversation: (id: string) =>
     request<Conversation & { events: AgentEvent[] }>('GET', `/api/conversations/${id}`),
   createConversation: (mode: Mode) => request<Conversation>('POST', '/api/conversations', { mode }),
-  updateConversation: (id: string, patch: { title?: string; mode?: Mode }) =>
+  updateConversation: (id: string, patch: { title?: string; mode?: Mode; model?: string }) =>
     request<Conversation>('PATCH', `/api/conversations/${id}`, patch),
   deleteConversation: (id: string) => request('DELETE', `/api/conversations/${id}`),
   editMessage: (id: string, index: number, text: string) =>
     request('POST', `/api/conversations/${id}/edit`, { index, text }),
+  compactConversation: (id: string) => request('POST', `/api/conversations/${id}/compact`),
+  models: () => request<ModelChoices>('GET', '/api/models'),
   openUrl: (url: string) => request('POST', '/api/open-url', { url }),
 
   tasks: () => request<Task[]>('GET', '/api/tasks'),

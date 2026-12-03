@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from .. import services, terminal
+from .. import attachments, services, terminal
 from ..security import from_this_computer, socket_allowed
 from ..terminal import TerminalError
 from ..workspace import WorkspaceError
@@ -42,11 +42,20 @@ async def events(ws: WebSocket) -> None:
 async def _handle(ws: WebSocket, msg: dict) -> None:
     kind = msg.get("type")
     if kind == "chat":
-        if not services.chats.start(msg["conversation_id"], str(msg["prompt"])):
-            await ws.send_json({"type": "error", "conversation_id": msg["conversation_id"],
-                                "message": "conversation is busy, missing, or the message is empty"})
+        conv_id = msg["conversation_id"]
+        try:
+            images = attachments.save(list(msg.get("images") or []))
+        except attachments.AttachmentError as exc:
+            await ws.send_json({"type": "error", "conversation_id": conv_id, "message": str(exc)})
+            return
+        if not await services.chats.submit(conv_id, str(msg["prompt"]), images):
+            attachments.delete(images)
+            await ws.send_json({"type": "error", "conversation_id": conv_id,
+                                "message": "the conversation is missing or the message is empty"})
     elif kind == "stop":
-        services.chats.stop(msg["conversation_id"])
+        await services.chats.cancel(msg["conversation_id"])
+    elif kind == "unqueue":
+        await services.chats.unqueue(msg["conversation_id"], int(msg["index"]))
     elif kind == "approve":
         allow = bool(msg["allow"])
         if allow and msg.get("remember") and (reason := services.bus.rememberable_reason(msg["id"])):

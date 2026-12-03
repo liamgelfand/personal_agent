@@ -74,6 +74,11 @@ http://127.0.0.1:5173.
 - **Modes**: **Chat** mode reads and discusses only (no file edits, no shell, no tasks).
   **Agent** mode can edit files, run commands, and start tasks.
 - **@mentions**: type `@`, pick a project, then a file, to attach its contents.
+- **Images**: paste or drop screenshots into the composer (up to 5 per message).
+- **While it works**: messages you send are queued and run when the current turn ends; Stop drops
+  the queue. Each chat can run on its own model (the picker above the chat), and shows how full its
+  context window is and what it has cost. **Compact** (the archive button) has the agent continue
+  from a summary of the chat instead of its whole history, freeing up the context window.
 - **Undo**: every Agent-mode turn that edited files can be undone from the transcript.
 - **Quick open and search**: `Ctrl+P` jumps to a file; `Ctrl+Shift+F` searches the repo.
 - **Changes**: side-by-side diffs, stage, unstage, discard, commit, and "Request review".

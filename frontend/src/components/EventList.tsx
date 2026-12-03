@@ -106,7 +106,21 @@ function CheckpointRow({ id, files, restored }: { id: string; files: string[]; r
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 // A user message in a conversation. Editing it rewinds the conversation to just before it.
-function UserMessage({ text, convId, index }: { text: string; convId: string; index: number }) {
+// Thumbnails of the images sent with a message; each opens full size in a new tab.
+export function MessageImages({ ids }: { ids?: string[] }) {
+  if (!ids?.length) return null
+  return (
+    <div className="attachments">
+      {ids.map((id) => (
+        <a key={id} href={`/api/attachments/${id}`} target="_blank" rel="noreferrer">
+          <img className="thumb" src={`/api/attachments/${id}`} alt="Attached image" />
+        </a>
+      ))}
+    </div>
+  )
+}
+
+function UserMessage({ text, images, convId, index }: { text: string; images?: string[]; convId: string; index: number }) {
   const busy = useApp((s) => !!s.busyConvs[convId])
   const showError = useApp((s) => s.showError)
   const [editing, setEditing] = useState(false)
@@ -176,7 +190,10 @@ function UserMessage({ text, convId, index }: { text: string; convId: string; in
   }
   return (
     <div className="user-turn">
-      <div className="msg-user">{text}</div>
+      <div className="msg-user">
+        {text}
+        <MessageImages ids={images} />
+      </div>
       {!busy && (
         <button className="icon-btn edit-btn" onClick={start} title="Edit message" aria-label="Edit message">
           <Pencil size={13} />
@@ -195,8 +212,22 @@ export function EventView({ event, edit }: { event: AgentEvent; edit?: { convId:
   const openTab = useApp((s) => s.openTab)
   switch (event.type) {
     case 'user':
-      if (edit) return <UserMessage text={event.text} convId={edit.convId} index={edit.index} />
-      return <div className="msg-user">{event.text}</div>
+      if (edit) return <UserMessage text={event.text} images={event.images} convId={edit.convId} index={edit.index} />
+      return (
+        <div className="msg-user">
+          {event.text}
+          <MessageImages ids={event.images} />
+        </div>
+      )
+    case 'compacted':
+      return (
+        <details className="compacted">
+          <summary>Conversation compacted: the agent continues from this summary</summary>
+          <div className="msg-text">
+            <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{event.text}</Markdown>
+          </div>
+        </details>
+      )
     case 'text':
       if (event.agent === 'pipeline') return <div className="phase">{event.text}</div>
       return (

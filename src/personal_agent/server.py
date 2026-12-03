@@ -12,7 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import gitops, lifecycle, remote, services
+from . import attachments, gitops, lifecycle, remote, services
 from .config import PROJECT_ROOT
 from .routes import access, admin, conversations, files, git, sockets, tasks
 from .security import PUBLIC_PATHS, host_allowed, same_origin, signed_in
@@ -61,6 +61,7 @@ async def lifespan(app: FastAPI):
     ignore_connection_resets(asyncio.get_running_loop())
     services.tasks.recover()
     services.checkpoints.prune()
+    attachments.prune(services.store)
     config = services.config
     if config.remote.enabled:
         log.warning("Remote access on. Access token: %s  (also in %s)", remote.token(), remote.TOKEN_PATH)
