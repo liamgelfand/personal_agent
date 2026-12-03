@@ -19,7 +19,7 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions
 
-from . import bootstrap, gitops, procs
+from . import bootstrap, gitops, procs, secretscan
 from .agents import NO_ATTRIBUTION, load_agent
 from .bus import Bus
 from .config import WORKTREES_DIR, Access, Config
@@ -44,6 +44,10 @@ FIX_PROMPT = (
 RESUME_PROMPT = (
     "The server restarted while you were working. Continue where you left off; check `git status` "
     "and the files first, since your last tool call may not have completed."
+)
+FOLLOW_UP_PROMPT = (
+    "The user reviewed your work on this task and asks for more. Make this change in the same worktree, "
+    "then re-verify:\n\n"
 )
 RESTART_NOTE = (
     "\n\nThe server restarted during an earlier attempt at this, and that session could not be "
@@ -113,6 +117,8 @@ class TaskManager:
     def __init__(self, config: Config, store: Store, bus: Bus):
         self.config, self.store, self.bus = config, store, bus
         self.running: dict[str, asyncio.Task] = {}
+        # At most max_parallel_tasks pipelines work at once; the others wait as "queued".
+        self.slots = asyncio.Semaphore(config.max_parallel_tasks)
         self.discarding: set[str] = set()
         self.stopping: set[str] = set()
         # One finish step per task at a time, e.g. the pipeline's and an "Open PR" click.
@@ -155,6 +161,8 @@ class TaskManager:
                 error = f"the server restarted {task['resume_attempts'] + 1} times during this task; gave up resuming"
                 self.store.add_event({"type": "error", "message": error}, task_id=task["id"])
                 self.store.update_task(task["id"], status="failed", error=error)
+            elif task["status"] == "queued":  # never started: simply start it now
+                self.running[task["id"]] = asyncio.create_task(self._pipeline(task["id"]))
             else:
                 self.store.update_task(task["id"], resume_attempts=task["resume_attempts"] + 1)
                 self.running[task["id"]] = asyncio.create_task(self._pipeline(task["id"], resume=True))
@@ -204,6 +212,28 @@ class TaskManager:
             job.cancel()
             return True
         return False
+
+    async def follow_up(self, task_id: str, message: str) -> dict[str, Any]:
+        """Ask a finished task for more: the implementer continues in the same worktree (and Claude
+        session, where it can), then the review rounds and the finish step run again. An open PR
+        gets the new commits."""
+        task = self.store.task(task_id)
+        if task is None:
+            raise KeyError(task_id)
+        if task_id in self.running or task["status"] not in SETTLED:
+            raise RuntimeError(f"the task is {task['status']}; follow up once it is ready, failed or stopped")
+        if not Path(task["worktree"]).is_dir():
+            raise RuntimeError("the task's worktree no longer exists")
+        if not message.strip():
+            raise RuntimeError("the follow-up is empty")
+        async with self.finish_locks[task_id]:  # a push or PR still in progress finishes first
+            await self._emit(task_id, {"type": "user", "text": message})
+            task = await self._publish_task(
+                task_id, status="queued", phase=None, error=None, finish_error=None, follow_up=message,
+                resume_attempts=0,
+            )
+            self.running[task_id] = asyncio.create_task(self._pipeline(task_id))
+        return task
 
     async def discard(self, task_id: str) -> None:
         # A running finish step (push, gh) completes first rather than lose its worktree halfway.
@@ -272,10 +302,11 @@ class TaskManager:
         """Commit leftover changes, push the task branch and open a PR; returns the task fields it set.
 
         Runs in the server process, not through the agent guard. Never merges and never pushes to
-        the default branch. Does nothing once a PR exists; a compare-page fallback is retried, since
-        `gh pr list` keeps that from opening a duplicate. Failures are returned as `finish_error`.
-        Serialized per task, and the result is stored before the lock is released, so a second run
-        sees the first one's PR.
+        the default branch, and refuses to push anything that looks like a credential. Once a PR is
+        open, only pushes (a follow-up's changes then update it); a compare-page fallback is retried,
+        since `gh pr list` keeps that from opening a duplicate. Failures are returned as
+        `finish_error`. Serialized per task, and the result is stored before the lock is released,
+        so a second run sees the first one's PR.
         """
         async with self.finish_locks[task_id]:
             fields = await self._finish_locked(task_id)
@@ -285,8 +316,6 @@ class TaskManager:
 
     async def _finish_locked(self, task_id: str) -> dict[str, Any]:
         task = self.store.task(task_id)
-        if task["pr_url"] and task["pr_state"] != "compare":
-            return {}
         if task["status"] in ("merged", "discarded"):  # merged or discarded while this run waited
             return {"finish_error": f"the task was {task['status']}, so no PR was opened"}
         try:
@@ -308,6 +337,14 @@ class TaskManager:
                 )
             if files:
                 await gitops.stage(worktree, ["."])
+            if leaks := await secretscan.staged_leaks(worktree, task["base_sha"]):
+                if files:
+                    await gitops.git(worktree, "reset", "--quiet")  # unstage again; the files stay as they are
+                raise RuntimeError(
+                    f"possible credentials in {', '.join(map(str, leaks))}. Remove them (and rotate any real "
+                    "key), then use Open PR"
+                )
+            if files:
                 await gitops.commit(worktree, f"{task['title']}\n\nTask {task_id}")
             if await gitops.head_sha(worktree) == task["base_sha"]:
                 raise RuntimeError("the task made no changes, so there is nothing to push")
@@ -316,6 +353,11 @@ class TaskManager:
                              env=gitops.NO_PROMPT, timeout=gitops.PUSH_TIMEOUT_S)
         except Exception as exc:
             return await self._finish_failed(task_id, f"Could not push the branch: {exc}")
+        if task["pr_url"] and task["pr_state"] == "open":
+            note = {"type": "finished", "agent": "pipeline", "url": task["pr_url"], "pr_state": "open",
+                    "text": "Pushed the changes to the open pull request"}
+            await self._emit(task_id, note)
+            return {"finish_error": None}
         review = self.store.review(f"{task['repo']}@{task_id}")
         draft = bool(review and has_open_findings(review))  # the pipeline never gets here then; Open PR does
         try:
@@ -405,15 +447,18 @@ class TaskManager:
                 raise ResumeFailed(str(exc)) from exc
             raise
 
-    async def _resume_implementer(self, ws, session_id: str | None, fresh_prompt: str) -> dict[str, Any]:
-        """After a restart: continue the saved session, or rerun the phase from `fresh_prompt`.
+    async def _continue_implementer(
+        self, ws, session_id: str | None, prompt: str, fresh_prompt: str,
+    ) -> dict[str, Any]:
+        """Send `prompt` to the saved implementer session, or, if it can't be resumed, start a new
+        session with `fresh_prompt` (which must stand on its own).
 
-        Only a session that could not be resumed at all is rerun; a resumed session that fails
+        Only a session that could not be resumed at all is replaced; a resumed session that fails
         later fails the task as usual.
         """
         if session_id:
             try:
-                return await self._implement(ws, RESUME_PROMPT, session_id)
+                return await self._implement(ws, prompt, session_id)
             except ResumeFailed as exc:
                 if self.shutting_down:
                     raise
@@ -421,7 +466,14 @@ class TaskManager:
         else:
             text = "No saved session to resume, restarted phase from the spec"
         await self._emit(ws.task_id, {"type": "resumed", "agent": "pipeline", "text": text})
-        return await self._implement(ws, fresh_prompt + RESTART_NOTE, None)
+        return await self._implement(ws, fresh_prompt, None)
+
+    async def _wait_for_slot(self, task_id: str) -> None:
+        if self.slots.locked():
+            limit = self.config.max_parallel_tasks
+            text = f"Waiting for a free slot ({limit} task{'s' if limit > 1 else ''} already running)"
+            await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": text})
+        await self.slots.acquire()
 
     async def _bootstrap(self, ws) -> None:
         """Prepare a new worktree: link node_modules from the main checkout, run the repo's setup.
@@ -466,12 +518,18 @@ class TaskManager:
     async def _pipeline(self, task_id: str, resume: bool = False) -> None:
         task = self.store.task(task_id)
         ws = get_workspace(self.config, self.store, task["repo"], task_id)
+        follow_up = task["follow_up"]
+        has_slot = False
         try:
+            await self._wait_for_slot(task_id)
+            has_slot = True
             spec_prompt = (
                 f"Task: {task['title']}\n\n{task['spec']}\n\n"
                 f"You are in an isolated git worktree on branch {task['branch']}. "
                 "Do not commit: the user reviews and commits the changes."
             )
+            if follow_up:  # stands on its own, for when the earlier session can't be resumed
+                spec_prompt += f"\n\nThat work is done (see the worktree). The user then asked:\n{follow_up}"
             # The phase to pick up after a restart; None once it has been resumed (or on a fresh run).
             resume_phase = None
             start_round = 0
@@ -491,7 +549,11 @@ class TaskManager:
                 await self._publish_task(task_id, status="implementing", phase="implementing")
                 started = time.time()
                 if resume_phase:
-                    stats = await self._resume_implementer(ws, task["session_id"], spec_prompt)
+                    fresh = spec_prompt + RESTART_NOTE
+                    stats = await self._continue_implementer(ws, task["session_id"], RESUME_PROMPT, fresh)
+                elif follow_up:
+                    prompt = FOLLOW_UP_PROMPT + follow_up
+                    stats = await self._continue_implementer(ws, task["session_id"], prompt, spec_prompt)
                 else:
                     stats = await self._implement(ws, spec_prompt, None)
                 await self._record_phase(task_id, "implement", None, started, stats)
@@ -522,8 +584,8 @@ class TaskManager:
                 started = time.time()
                 if resume_phase == "fixing":
                     findings = _format_findings(self.store.review(ws.key) or {})
-                    fix_prompt = f"{spec_prompt}\n\n{FIX_PROMPT}{findings}"
-                    stats = await self._resume_implementer(ws, task["session_id"], fix_prompt)
+                    fresh = f"{spec_prompt}\n\n{FIX_PROMPT}{findings}{RESTART_NOTE}"
+                    stats = await self._continue_implementer(ws, task["session_id"], RESUME_PROMPT, fresh)
                 else:
                     session_id = self.store.task(task_id)["session_id"]
                     stats = await self._implement(ws, FIX_PROMPT + _format_findings(review), session_id)
@@ -542,7 +604,7 @@ class TaskManager:
                 await self._emit(task_id, {"type": "warning", "message": fields["finish_error"]})
             else:
                 fields = await self._finish(task_id)
-            await self._publish_task(task_id, status="ready", timing=summary, **fields)
+            await self._publish_task(task_id, status="ready", timing=summary, follow_up=None, **fields)
         except asyncio.CancelledError:
             # Stop and discard are user actions; any other cancellation is the server shutting down,
             # which leaves the task active so the next start resumes it.
@@ -554,6 +616,8 @@ class TaskManager:
             await self._emit(task_id, {"type": "error", "message": f"{type(exc).__name__}: {exc}"})
             await self._publish_task(task_id, status="failed", error=str(exc))
         finally:
+            if has_slot:
+                self.slots.release()
             self.running.pop(task_id, None)
             self.discarding.discard(task_id)
             self.stopping.discard(task_id)

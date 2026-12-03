@@ -78,7 +78,11 @@ http://127.0.0.1:5173.
 - **Quick open and search**: `Ctrl+P` jumps to a file; `Ctrl+Shift+F` searches the repo.
 - **Changes**: side-by-side diffs, stage, unstage, discard, commit, and "Request review".
 - **Tasks**: follow a task's log, open its worktree, stop it, merge it into your checkout,
-  open a pull request, or discard it.
+  open a pull request, or discard it. Under a finished task's log, ask it for more: it continues
+  in the same worktree, is reviewed again, and pushes to the same PR (the orchestrator can do this
+  too, with `follow_up_task`). At most `max_parallel_tasks` tasks (default 2) work at once; the
+  rest wait in a queue. Before anything is pushed, the added lines are scanned for credentials
+  (private keys, GitHub/AWS/Anthropic/OpenAI/Slack/Google/Stripe keys); a hit stops the push.
 - **Approvals**: commits, pushes, package installs, and similar commands pause the agent until
   you allow or deny them. **Always allow** stops asking for that kind of action; the shield button
   in the top bar lists what you allowed and takes it back.

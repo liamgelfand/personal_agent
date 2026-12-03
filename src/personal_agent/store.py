@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     pr_url TEXT,
     pr_state TEXT,             -- 'open': gh opened the PR; 'compare': pr_url is GitHub's compare page
     finish_error TEXT,         -- why the push/PR after review failed; the task stays ready
+    follow_up TEXT,            -- the follow-up instruction being worked on (see TaskManager.follow_up)
     error TEXT,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
@@ -156,6 +157,7 @@ class Store:
             ("timing", "TEXT"),
             ("pr_state", "TEXT"),
             ("finish_error", "TEXT"),
+            ("follow_up", "TEXT"),  # the follow-up instruction a running pipeline is working on
         ):
             if name not in task_columns:
                 with self.db:

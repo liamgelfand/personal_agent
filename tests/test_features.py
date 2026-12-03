@@ -265,11 +265,13 @@ async def test_finish_falls_back_to_compare_url_when_gh_fails(finishing):
 
 async def test_finish_does_not_open_duplicate_prs(finishing):
     f = finishing
+    # A follow-up on a task with an open PR: its changes are pushed to that PR, and no new PR is opened.
     wt = await f.add("t3", "agent/done", pr_url="https://github.com/octo/demo/pull/1", pr_state="open")
     (wt / "app.py").write_text("changed\n", newline="")
     task = await f.manager.finish("t3")
-    assert task["pr_url"] == "https://github.com/octo/demo/pull/1"
-    assert f.gh_calls == [] and not f.pushed("agent/done")
+    assert task["pr_url"] == "https://github.com/octo/demo/pull/1" and task["finish_error"] is None
+    assert f.gh_calls == [] and f.pushed("agent/done")
+    assert "Pushed the changes to the open pull request" in f.store.events(task_id="t3")[-1]["text"]
 
     # A retried task whose PR gh already knows about reuses it.
     f.gh_replies["list"] = "https://github.com/octo/demo/pull/2"
@@ -301,6 +303,18 @@ async def test_finish_refuses_secret_like_new_files(finishing):
     task = await f.manager.finish("t6")
     assert task["pr_url"] is None and "config/.env" in task["finish_error"]
     assert not f.pushed("agent/secret") and (await gitops.head_sha(wt)) == task["base_sha"]  # nothing committed
+
+
+async def test_finish_refuses_credentials_in_the_changes(finishing):
+    f = finishing
+    wt = await f.add("t6b", "agent/leak")
+    token = "ghp_" + "a1B2c3D4e5" * 4
+    (wt / "app.py").write_text(f"TOKEN = '{token}'\n", newline="")
+    task = await f.manager.finish("t6b")
+    assert task["pr_url"] is None and "possible credentials in app.py:1 (GitHub token)" in task["finish_error"]
+    assert token not in task["finish_error"]  # never repeat the secret itself
+    assert not f.pushed("agent/leak") and (await gitops.head_sha(wt)) == task["base_sha"]
+    assert not [x for x in (await gitops.status(wt))["files"] if x["staged"]]  # left unstaged, as it was
 
 
 async def test_finish_needs_an_origin_remote(finishing):

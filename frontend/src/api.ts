@@ -59,6 +59,7 @@ export const api = {
   tasks: () => request<Task[]>('GET', '/api/tasks'),
   task: (id: string) => request<Task & { events: AgentEvent[] }>('GET', `/api/tasks/${id}`),
   stopTask: (id: string) => request('POST', `/api/tasks/${id}/stop`),
+  followUpTask: (id: string, message: string) => request<Task>('POST', `/api/tasks/${id}/follow-up`, { message }),
   openPr: (id: string) => request<{ url: string }>('POST', `/api/tasks/${id}/pr`),
   discardTask: (id: string) => request('DELETE', `/api/tasks/${id}`),
 

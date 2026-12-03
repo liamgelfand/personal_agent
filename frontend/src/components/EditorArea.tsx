@@ -1,5 +1,5 @@
 import Editor, { DiffEditor } from '@monaco-editor/react'
-import { ChevronDown, ChevronRight, CircleAlert, Columns2, GitBranch, LoaderCircle, Rows2, X } from 'lucide-react'
+import { ArrowUp, ChevronDown, ChevronRight, CircleAlert, Columns2, GitBranch, LoaderCircle, Rows2, X } from 'lucide-react'
 import type { editor } from 'monaco-editor'
 import * as monaco from 'monaco-editor'
 import { useEffect, useRef, useState } from 'react'
@@ -7,7 +7,7 @@ import { api, ApiError } from '../api'
 import type { FileContent } from '../api'
 import { EDITOR_FONT, monacoTheme } from '../monaco'
 import { useApp } from '../store'
-import { ACTIVE_STATUSES } from '../tasks'
+import { ACTIVE_STATUSES, SETTLED_STATUSES } from '../tasks'
 import { wsKey } from '../types'
 import type { Finding, Tab } from '../types'
 import { FindingRow } from './ChangesPanel'
@@ -347,6 +347,55 @@ function TaskLog({ taskId }: { taskId: string }) {
           </div>
         )}
       </div>
+      {SETTLED_STATUSES.has(task.status) && <TaskFollowUp taskId={task.id} />}
     </div>
+  )
+}
+
+// Ask a finished task for more: it continues in the same worktree, is reviewed again, and updates its PR.
+function TaskFollowUp({ taskId }: { taskId: string }) {
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const showError = useApp((s) => s.showError)
+
+  async function submit() {
+    const message = text.trim()
+    if (!message || sending) return
+    setSending(true)
+    try {
+      await api.followUpTask(taskId, message)
+      setText('')
+    } catch (e) {
+      showError(e)
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <form className="composer-wrap" onSubmit={(e) => (e.preventDefault(), void submit())}>
+      <div className="composer">
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault()
+              void submit()
+            }
+          }}
+          placeholder="Ask for more changes"
+          aria-label="Follow-up for this task"
+          rows={2}
+        />
+        <div className="composer-foot">
+          <span className="faint small">Continues in this worktree, then reviews again and updates the PR</span>
+          <div className="spacer" />
+          <button type="submit" className="send-btn" disabled={!text.trim() || sending} title="Send" aria-label="Send">
+            <ArrowUp size={15} />
+          </button>
+        </div>
+      </div>
+    </form>
   )
 }

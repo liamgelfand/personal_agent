@@ -32,7 +32,7 @@ from .tasks import TaskManager
 BASE_TOOLS = [
     "Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "Bash", "WebSearch", "WebFetch", "TodoWrite", "Agent", "Task",
 ]
-TASK_TOOLS = ["mcp__workspace__start_task", "mcp__workspace__list_tasks"]
+TASK_TOOLS = ["mcp__workspace__start_task", "mcp__workspace__list_tasks", "mcp__workspace__follow_up_task"]
 # Chat mode: read and discuss only. No file changes, no shell, no tasks.
 CHAT_TOOLS = ["Read", "Grep", "Glob", "WebSearch", "WebFetch", "Agent", "Task"]
 CHAT_BLOCKED = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "TodoWrite", *TASK_TOOLS]
@@ -257,7 +257,23 @@ class ChatManager:
                     for t in self.store.tasks(args.get("repo") or None)]
             return {"content": [{"type": "text", "text": "\n".join(rows) or "No tasks."}]}
 
-        return create_sdk_mcp_server("workspace", tools=[start_task, list_tasks])
+        @tool(
+            "follow_up_task",
+            "Ask a finished task (ready, failed or stopped) for more changes: the implementer continues in "
+            "the task's worktree, then the reviewer checks it again and its PR is updated. Returns immediately.",
+            {"task_id": str, "message": str},
+        )
+        async def follow_up_task(args: dict[str, Any]) -> dict[str, Any]:
+            try:
+                task = await self.tasks.follow_up(args["task_id"], args["message"])
+            except KeyError:
+                return {"content": [{"type": "text", "text": f"No task {args['task_id']}."}], "is_error": True}
+            except RuntimeError as exc:
+                return {"content": [{"type": "text", "text": str(exc)}], "is_error": True}
+            await self._emit(conv_id, {"type": "task_link", "task_id": task["id"], "title": task["title"]})
+            return {"content": [{"type": "text", "text": f"Task {task['id']} is working on the follow-up."}]}
+
+        return create_sdk_mcp_server("workspace", tools=[start_task, list_tasks, follow_up_task])
 
     def _cwd(self) -> Path:
         """Every conversation runs in the workspace folder (or the scratch folder without one)."""

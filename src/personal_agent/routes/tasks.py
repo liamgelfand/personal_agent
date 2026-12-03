@@ -15,6 +15,10 @@ class MergeBody(BaseModel):
     message: str | None = None
 
 
+class FollowUp(BaseModel):
+    message: str
+
+
 @router.get("")
 def list_tasks(repo: str | None = None) -> list[dict]:
     return services.store.tasks(repo)
@@ -29,6 +33,15 @@ def get_task(task_id: str) -> dict:
 @router.post("/{task_id}/stop")
 def stop_task(task_id: str) -> dict:
     return {"stopped": services.tasks.stop(task_id)}
+
+
+@router.post("/{task_id}/follow-up")
+async def follow_up_task(task_id: str, body: FollowUp) -> dict:
+    services.store.task(task_id) or not_found("task")
+    try:
+        return await services.tasks.follow_up(task_id, body.message)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/{task_id}/merge")
