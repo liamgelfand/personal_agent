@@ -1,5 +1,5 @@
 import type {
-  AdminState, AgentEvent, AuthStatus, Conversation, GitStatus, Mode, RemoteInfo, Repo, Review, SearchMatch, Task,
+  AdminState, AgentEvent, ApprovalRules, AuthStatus, Conversation, GitStatus, Mode, RemoteInfo, Repo, Review, SearchMatch, Task,
   WorkspaceRef,
 } from './types'
 
@@ -96,6 +96,10 @@ export const api = {
   restart: (force = false) => request('POST', `/api/admin/restart?force=${force}`),
   remote: () => request<RemoteInfo>('GET', '/api/remote'),
   testNotification: () => request('POST', '/api/notify/test'),
+
+  approvalRules: () => request<ApprovalRules>('GET', '/api/approval-rules'),
+  deleteApprovalRule: (reason: string) =>
+    request<ApprovalRules>('DELETE', `/api/approval-rules?reason=${encodeURIComponent(reason)}`),
 
   review: (ws: WorkspaceRef) =>
     request<{ review: Review | null; running: boolean }>('GET', `/api/review?${wsQuery(ws)}`),

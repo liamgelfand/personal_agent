@@ -8,22 +8,26 @@ The hard boundaries are the repo-scoped GitHub token and task worktrees.
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Collection
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 from claude_agent_sdk import HookContext, HookMatcher
 
-from .config import PROJECT_ROOT, Access, Repo
+from .config import DATA_DIR, LOGS_DIR, PROJECT_ROOT, SCRATCH_DIR, WORKTREES_DIR, Access, Repo
 
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 PATH_TOOLS = WRITE_TOOLS | {"Read", "Glob", "Grep"}
 PATH_KEYS = ("file_path", "notebook_path", "path")
 
+# Branch names as git push spells them: `main`, `HEAD:main`, `refs/heads/main`; not `main-fix` or `team/main`.
+_DEFAULT_BRANCH = r"(?<![\w./-])(?:refs/heads/)?(?:main|master)(?![\w./-])"
+
 BLOCKED_COMMANDS = [
     (re.compile(r"\bgit\s+push\b.*(--force\b|-f\b|--force-with-lease)"), "force push"),
-    (re.compile(r"\bgit\s+push\b.*\b(main|master)\b"), "push to main/master"),
+    (re.compile(r"\bgit\s+push\b.*\s\+[\w./:-]"), "force push"),  # a +refspec forces that ref
+    (re.compile(rf"\bgit\s+push\b.*{_DEFAULT_BRANCH}"), "push to main/master"),
     (re.compile(r"\bgit\s+reset\s+--hard\b"), "git reset --hard"),
     (re.compile(r"\bgit\s+clean\s+-\w*f"), "git clean -f"),
     (re.compile(r"\brm\s+-\w*r\w*\s+(/|~|\$HOME|[A-Za-z]:[\\/])\s*$"), "recursive delete of a root"),
@@ -36,7 +40,17 @@ MERGE_COMMANDS = [
     (re.compile(r"\bgh\s+api\b.*/pulls/\d+/merge\b"), "merge a PR"),
 ]
 
-# Allowed only after the user approves in the UI (or automatically with auto_approve).
+# Commands that throw away uncommitted work. Harmless in a task's own worktree; in a real checkout
+# they always ask, since nothing (not even Undo, which only sees the file tools) can bring it back.
+DISCARD_COMMANDS = [
+    (re.compile(r"\bgit\s+checkout\b.*\s(--(\s|$)|\.(\s|$)|-f\b|--force\b)"), "discard uncommitted changes"),
+    (re.compile(r"\bgit\s+switch\b.*\s(-f\b|--force\b|--discard-changes\b)"), "discard uncommitted changes"),
+    (re.compile(r"\bgit\s+stash\s+(drop|clear)\b"), "delete stashed changes"),
+    (re.compile(r"\bgit\s+branch\b.*\s(-D\b|--delete\s+--force\b|--force\s+--delete\b)"), "force-delete a branch"),
+]
+_GIT_RESTORE = re.compile(r"\bgit\s+restore\b([^;&|\n]*)")
+
+# Allowed only after the user approves in the UI (or automatically, see ApprovalPolicy).
 ASK_COMMANDS = [
     (re.compile(r"\bgit\s+push\b"), "push to a remote"),
     (re.compile(r"\bgit\s+commit\b"), "create a commit"),
@@ -54,13 +68,21 @@ GIT_GLOBAL_OPTIONS = re.compile(
     r"""((?:\s+(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--[\w-]+(?:=\S+)?|-[A-Za-z]))*)(?=\s)"""
 )
 
-# The agent may work on its own repo, but changing what it is allowed to do needs your approval.
-# Only the live checkout is protected; copies in task worktrees are reviewed before they land.
+# The agent may work on its own repo, but changing what it is allowed to do always needs your
+# approval, even with auto_approve. Only the live checkout is protected; copies in task worktrees
+# are reviewed before they land.
 PROTECTED_FILES = {
-    (PROJECT_ROOT / "config.yaml").resolve(): "edit the agent's repo access config",
+    (PROJECT_ROOT / "config.yaml").resolve(): "edit the agent's access config",
     (PROJECT_ROOT / ".env").resolve(): "edit the agent's environment file",
     (PROJECT_ROOT / "src" / "personal_agent" / "guards.py").resolve(): "edit the agent's safety guard",
 }
+# The rest of this app's code and agent prompts: an edit asks (it takes effect at the next restart).
+SELF_SOURCE_DIRS = ((PROJECT_ROOT / "src" / "personal_agent").resolve(), (PROJECT_ROOT / "agents").resolve())
+SELF_SOURCE_REASON = "edit this app's own code"
+# The app's private data (remote access token, database, browser profile) is off limits, except the
+# folders agents work in and the logs, which they may read.
+AGENT_DATA_DIRS = (WORKTREES_DIR.resolve(), SCRATCH_DIR.resolve())
+PRIVATE_DATA_IN_COMMAND = re.compile(r"remote_token|data[\\/]+(agent\.db|webview|checkpoints)", re.IGNORECASE)
 SHELL_WILDCARDS = re.compile(r"[*?\[\]{}$]")
 
 # In read-only roots, Bash may only run these (every segment of a pipeline/chain).
@@ -86,7 +108,21 @@ SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|&\n]")
 class Decision:
     action: Literal["deny", "ask"]
     reason: str
-    always_ask: bool = False  # asks even when auto_approve is on
+    always_ask: bool = False  # asks even when auto_approve is on, and can't be remembered
+
+
+@dataclass
+class ApprovalPolicy:
+    """Which "ask" decisions go ahead without asking: all of them with auto_approve, or the kinds
+    (Decision.reason) the user chose to always allow. Never one marked always_ask."""
+
+    auto_approve: bool = False
+    remembered: Callable[[], Collection[str]] = field(default=lambda: ())
+
+    def allows(self, decision: Decision) -> bool:
+        if decision.action != "ask" or decision.always_ask:
+            return False
+        return self.auto_approve or decision.reason in self.remembered()
 
 
 def normalize_command(command: str) -> str:
@@ -120,6 +156,23 @@ def _read_only_violation(command: str) -> str | None:
     return None
 
 
+def _discard_label(command: str) -> str | None:
+    """What `command` would throw away, or None if it keeps uncommitted work."""
+    for pattern, label in DISCARD_COMMANDS:
+        if pattern.search(command):
+            return label
+    for args in _GIT_RESTORE.findall(command):
+        words = args.split()
+        only_unstages = any(w in ("--staged", "-S") for w in words) and not any(w in ("--worktree", "-W") for w in words)
+        if not only_unstages:
+            return "discard uncommitted changes"
+    return None
+
+
+def _within(path: Path, folders: Collection[Path]) -> bool:
+    return any(path == folder or folder in path.parents for folder in folders)
+
+
 def _owning_root(path: Path, roots: list[Repo]) -> Repo | None:
     for root in roots:
         if path == root.path or root.path in path.parents:
@@ -138,14 +191,52 @@ def _glob_base(pattern: str, base: Path) -> Path:
     return (prefix if prefix.is_absolute() else base / prefix).resolve()
 
 
+def _is_private_data(tool_name: str, path: Path) -> bool:
+    if not _within(path, (DATA_DIR.resolve(),)) or _within(path, AGENT_DATA_DIRS):
+        return False
+    return tool_name in WRITE_TOOLS or not _within(path, (LOGS_DIR.resolve(),))
+
+
 def _check_path(tool_name: str, path: Path, roots: list[Repo]) -> Decision | None:
+    if _is_private_data(tool_name, path):
+        return Decision("deny", f"{path} is this app's private data")
     root = _owning_root(path, roots)
     if root is None:
         return Decision("deny", f"{path} is outside the delegated repos")
-    if tool_name in WRITE_TOOLS and root.access is not Access.WRITE:
-        return Decision("deny", f"repo '{root.name}' is read-only")
-    if tool_name in WRITE_TOOLS and path in PROTECTED_FILES:
-        return Decision("ask", PROTECTED_FILES[path])
+    if tool_name in WRITE_TOOLS:
+        if root.access is not Access.WRITE:
+            return Decision("deny", f"repo '{root.name}' is read-only")
+        if path in PROTECTED_FILES:
+            return Decision("ask", PROTECTED_FILES[path], always_ask=True)
+        if _within(path, SELF_SOURCE_DIRS):
+            return Decision("ask", SELF_SOURCE_REASON)
+    return None
+
+
+def _check_command(raw_command: str, roots: list[Repo], cwd: Path) -> Decision | None:
+    command = normalize_command(raw_command)
+    for pattern, label in BLOCKED_COMMANDS:
+        if pattern.search(command):
+            return Decision("deny", f"blocked: {label}")
+    if PRIVATE_DATA_IN_COMMAND.search(command):
+        return Decision("deny", "blocked: reads or changes this app's private data")
+    root = _owning_root(cwd.resolve(), roots)
+    writes = _read_only_violation(raw_command)
+    if writes and (root is None or root.access is not Access.WRITE):
+        return Decision("deny", writes)
+    targets_self = cwd.resolve() == PROJECT_ROOT.resolve() or PROJECT_ROOT.name in command
+    names_protected = any(p.name in command for p in PROTECTED_FILES)
+    # Wildcards or variables could name a protected file without spelling it out.
+    if writes and targets_self and (names_protected or SHELL_WILDCARDS.search(command)):
+        return Decision("ask", "run a command that may modify the agent's own config or guard", always_ask=True)
+    for pattern, label in MERGE_COMMANDS:
+        if pattern.search(command):
+            return Decision("ask", label, always_ask=True)
+    if (label := _discard_label(command)) and not _within(cwd.resolve(), (WORKTREES_DIR.resolve(),)):
+        return Decision("ask", label, always_ask=True)
+    for pattern, label in ASK_COMMANDS:
+        if pattern.search(command):
+            return Decision("ask", label)
     return None
 
 
@@ -167,26 +258,7 @@ def check_tool_use(
         if tool_name == "Glob" and tool_input.get("pattern"):
             return _check_path(tool_name, _glob_base(tool_input["pattern"], base), roots)
     elif tool_name == "Bash":
-        raw_command = tool_input.get("command", "")
-        command = normalize_command(raw_command)
-        for pattern, label in BLOCKED_COMMANDS:
-            if pattern.search(command):
-                return Decision("deny", f"blocked: {label}")
-        root = _owning_root(cwd.resolve(), roots)
-        writes = _read_only_violation(raw_command)
-        if writes and (root is None or root.access is not Access.WRITE):
-            return Decision("deny", writes)
-        targets_self = cwd.resolve() == PROJECT_ROOT.resolve() or PROJECT_ROOT.name in command
-        names_protected = any(p.name in command for p in PROTECTED_FILES)
-        # Wildcards or variables could name a protected file without spelling it out.
-        if writes and targets_self and (names_protected or SHELL_WILDCARDS.search(command)):
-            return Decision("ask", "run a command that may modify the agent's own config or guard")
-        for pattern, label in MERGE_COMMANDS:
-            if pattern.search(command):
-                return Decision("ask", label, always_ask=True)
-        for pattern, label in ASK_COMMANDS:
-            if pattern.search(command):
-                return Decision("ask", label)
+        return _check_command(tool_input.get("command", ""), roots, cwd)
     return None
 
 
@@ -213,7 +285,8 @@ def approval_detail(tool_name: str, args: dict[str, Any]) -> str:
     return text
 
 
-Approver = Callable[[str, dict[str, Any], str], Awaitable[bool]]
+# Asks the user about a tool call (see Bus.approver); True if they allow it.
+Approver = Callable[[str, dict[str, Any], Decision], Awaitable[bool]]
 
 
 def _decision(kind: str, reason: str) -> dict[str, Any]:
@@ -226,16 +299,18 @@ def _decision(kind: str, reason: str) -> dict[str, Any]:
     }
 
 
-def guard_hook(roots: list[Repo], cwd: Path, approve: Approver, auto_approve: bool = False) -> HookMatcher:
+def guard_hook(roots: list[Repo], cwd: Path, approve: Approver, policy: ApprovalPolicy | None = None) -> HookMatcher:
+    policy = policy or ApprovalPolicy()
+
     async def hook(input_data: dict[str, Any], tool_use_id: str | None, context: HookContext):
         tool, args = input_data["tool_name"], input_data["tool_input"]
         decision = check_tool_use(tool, args, roots, cwd)
         if decision is None:
             return {}
         if decision.action == "ask":
-            if auto_approve and not decision.always_ask:
-                return _decision("allow", f"auto-approved: {decision.reason}")
-            if await approve(tool, args, decision.reason):
+            if policy.allows(decision):
+                return _decision("allow", f"pre-approved: {decision.reason}")
+            if await approve(tool, args, decision):
                 return _decision("allow", f"user approved: {decision.reason}")
             return _decision("deny", f"user declined: {decision.reason}")
         return _decision("deny", decision.reason)

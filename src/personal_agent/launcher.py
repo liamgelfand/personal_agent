@@ -23,14 +23,14 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from .config import DATA_DIR, PROJECT_ROOT, load_config
+from .config import DATA_DIR, LOGS_DIR, PROJECT_ROOT, load_config
 
 APP_NAME = "Personal Agent"
 # Ties the window and the shortcuts together, so the taskbar groups and pins them as one app with the
 # shortcut's icon (rather than as pythonw.exe with Python's).
 APP_USER_MODEL_ID = "LiamGelfand.PersonalAgent"
 MUTEX_NAME = "Local\\personal-agent-window"
-LOG_PATH = DATA_DIR / "logs" / "server.log"
+LOG_PATH = LOGS_DIR / "server.log"
 # Cookies and localStorage persist here between launches.
 WEBVIEW_DIR = DATA_DIR / "webview"
 ICON_PNG = PROJECT_ROOT / "frontend" / "public" / "icon-512.png"

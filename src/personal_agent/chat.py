@@ -20,7 +20,7 @@ from .agents import (
 from .bus import Bus
 from .checkpoints import Checkpoint, CheckpointError, Checkpoints
 from .config import SCRATCH_DIR, Access, Config, Repo
-from .guards import approval_detail, guard_hook
+from .guards import ApprovalPolicy, guard_hook
 from .runner import run_agent
 from .store import Store
 from .tasks import TaskManager
@@ -270,10 +270,8 @@ class ChatManager:
             context = CONTEXT_SCRATCH.format(repos=names)
             roots = [*self.config.repos, Repo(name="scratch", path=SCRATCH_DIR, access=Access.WRITE)]
 
-        async def approve(tool_name: str, args: dict[str, Any], reason: str) -> bool:
-            return await self.bus.request_approval(
-                {"conversation_id": conv_id}, tool_name, approval_detail(tool_name, args), reason
-            )
+        approve = self.bus.approver({"conversation_id": conv_id})
+        policy = ApprovalPolicy(self.config.auto_approve, self.store.approval_rules)
 
         common = dict(
             cwd=cwd,
@@ -298,11 +296,11 @@ class ChatManager:
                 tools=CHAT_TOOLS,
                 allowed_tools=CHAT_TOOLS,
                 disallowed_tools=CHAT_BLOCKED,
-                hooks={"PreToolUse": [guard_hook(read_only_roots, cwd, approve, self.config.auto_approve)]},
+                hooks={"PreToolUse": [guard_hook(read_only_roots, cwd, approve, policy)]},
             )
 
         can_start_tasks = bool(self.config.repos)
-        hooks = {"PreToolUse": [guard_hook(roots, cwd, approve, self.config.auto_approve)]}
+        hooks = {"PreToolUse": [guard_hook(roots, cwd, approve, policy)]}
         if checkpoint:
             for event, matchers in checkpoint.hooks().items():
                 hooks.setdefault(event, []).extend(matchers)

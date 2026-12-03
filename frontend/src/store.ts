@@ -3,7 +3,7 @@ import { api, ApiError } from './api'
 import * as chatTabList from './chatTabs'
 import { pruneDismissed } from './taskNotices'
 import type {
-  AdminState, AgentEvent, Approval, Conversation, MobileView, Mode, Repo, Review, SideTab, Tab, Task, UsageWindow,
+  AdminState, AgentEvent, Approval, ApprovalRules, Conversation, MobileView, Mode, Repo, Review, SideTab, Tab, Task, UsageWindow,
   WorkspaceRef,
 } from './types'
 import { wsKey } from './types'
@@ -117,6 +117,7 @@ type State = {
   dismissedTasks: string[]
 
   approvals: Approval[]
+  approvalRules: ApprovalRules | null
   windows: Record<string, UsageWindow>
   fsVersion: Record<string, number>
   reviews: Record<string, ReviewState>
@@ -180,6 +181,7 @@ export const useApp = create<State>((set, get) => ({
   taskEvents: {},
   dismissedTasks: loadDismissedTasks(),
   approvals: [],
+  approvalRules: null,
   windows: {},
   fsVersion: {},
   reviews: {},

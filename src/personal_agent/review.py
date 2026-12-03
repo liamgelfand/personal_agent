@@ -12,7 +12,7 @@ from .agents import load_agent
 from .bootstrap import dependency_link_hook, environment_section
 from .bus import Bus
 from .config import Config
-from .guards import approval_detail, guard_hook
+from .guards import ApprovalPolicy, guard_hook
 from .runner import run_agent
 from .store import Store
 from .workspace import Workspace
@@ -85,12 +85,10 @@ async def review_workspace(
 
     scope = {"workspace": ws.key}
 
-    async def approve(tool: str, args: dict[str, Any], reason: str) -> bool:
-        return await bus.request_approval(scope, tool, approval_detail(tool, args), reason)
-
     reviewer = load_agent("reviewer", config.models.reviewer)
     system_prompt, prompt = reviewer.prompt, REVIEW_PROMPT
-    hooks = [guard_hook([ws.as_root()], ws.path, approve, config.auto_approve)]
+    policy = ApprovalPolicy(config.auto_approve, store.approval_rules)
+    hooks = [guard_hook([ws.as_root()], ws.path, bus.approver(scope), policy)]
     if task:
         system_prompt += "\n\n" + environment_section(ws.repo, ws.path, "reviewer")
         prompt = TASK_REVIEW_PROMPT.format(base=task["base_sha"])

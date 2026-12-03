@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from .guards import Approver, Decision, approval_detail
 from .notify import Notifier
 
 APPROVAL_TIMEOUT_S = 600
@@ -34,12 +35,27 @@ class Bus:
         for _, request in self.pending.values():
             await ws.send_json(request)
 
-    async def request_approval(self, scope: dict[str, Any], tool: str, summary: str, reason: str) -> bool:
-        """Ask the user to approve a tool call; deny if nobody answers in time."""
+    def approver(self, scope: dict[str, Any]) -> Approver:
+        """The guard's way to ask the user about a tool call made in `scope` (a chat, task or review)."""
+
+        async def approve(tool: str, args: dict[str, Any], decision: Decision) -> bool:
+            return await self.request_approval(
+                scope, tool, approval_detail(tool, args), decision.reason, rememberable=not decision.always_ask,
+            )
+
+        return approve
+
+    async def request_approval(
+        self, scope: dict[str, Any], tool: str, summary: str, reason: str, rememberable: bool = False,
+    ) -> bool:
+        """Ask the user to approve a tool call; deny if nobody answers in time.
+
+        `rememberable`: the user may answer "always allow" for this kind of call (`reason`).
+        """
         request_id = uuid.uuid4().hex
         request = {
             "type": "approval_request", "id": request_id, "tool": tool,
-            "summary": summary, "reason": reason, **scope,
+            "summary": summary, "reason": reason, "rememberable": rememberable, **scope,
         }
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self.pending[request_id] = (future, request)
@@ -59,3 +75,14 @@ class Bus:
             future, _ = entry
             if not future.done():
                 future.set_result(allow)
+
+    def rememberable_reason(self, request_id: str) -> str | None:
+        """The kind of call a pending request is about, if the user may always allow that kind."""
+        entry = self.pending.get(request_id)
+        return entry[1]["reason"] if entry and entry[1].get("rememberable") else None
+
+    def allow_waiting(self, reason: str) -> None:
+        """Allow every pending request of a kind the user just chose to always allow."""
+        for request_id, (_, request) in list(self.pending.items()):
+            if request.get("rememberable") and request["reason"] == reason:
+                self.resolve(request_id, True)

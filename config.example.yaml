@@ -59,5 +59,7 @@ terminal:
   # shell: [bash, --login]
   allow_remote: false
 
-# Run commits, pushes, PRs, installs etc. without asking. Merging a PR always asks; hard blocks still apply.
+# Run commits, pushes, PRs, installs etc. without asking. Merging a PR, editing this file, .env or the
+# guard, and discarding uncommitted work outside a task always ask; hard blocks still apply. To skip
+# asking for only some kinds, leave this off and use "Always allow" on an approval instead.
 auto_approve: false

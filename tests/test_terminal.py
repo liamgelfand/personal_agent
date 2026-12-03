@@ -121,15 +121,15 @@ def test_terminal_client_allowed(monkeypatch):
 
     monkeypatch.setattr(server.config.remote, "enabled", False)
     monkeypatch.setattr(server.config.terminal, "allow_remote", False)
-    assert server.terminal_client_allowed("127.0.0.1") and server.terminal_client_allowed("::1")
-    assert not server.terminal_client_allowed("100.64.0.5")
-    assert not server.terminal_client_allowed(None)
+    assert server.terminal_client_allowed("127.0.0.1", {}) and server.terminal_client_allowed("::1", {})
+    assert not server.terminal_client_allowed("100.64.0.5", {})
+    assert not server.terminal_client_allowed(None, {})
     monkeypatch.setattr(server.config.remote, "enabled", True)
-    assert not server.terminal_client_allowed("100.64.0.5")  # remote access alone isn't enough
+    assert not server.terminal_client_allowed("100.64.0.5", {})  # remote access alone isn't enough
     monkeypatch.setattr(server.config.terminal, "allow_remote", True)
-    assert server.terminal_client_allowed("100.64.0.5")
+    assert server.terminal_client_allowed("100.64.0.5", {})
     monkeypatch.setattr(server.config.remote, "enabled", False)
-    assert not server.terminal_client_allowed("100.64.0.5")
+    assert not server.terminal_client_allowed("100.64.0.5", {})
 
 
 @pytest.fixture

@@ -23,7 +23,7 @@ from . import bootstrap, gitops, procs
 from .agents import NO_ATTRIBUTION, load_agent
 from .bus import Bus
 from .config import WORKTREES_DIR, Access, Config
-from .guards import approval_detail, guard_hook
+from .guards import ApprovalPolicy, guard_hook
 from .review import has_open_findings, review_workspace
 from .runner import run_agent
 from .store import Store
@@ -355,11 +355,6 @@ class TaskManager:
         return "\n\n".join(parts)
 
     def _implementer_options(self, ws, session_id: str | None) -> ClaudeAgentOptions:
-        scope = {"task_id": ws.task_id}
-
-        async def approve(tool: str, args: dict[str, Any], reason: str) -> bool:
-            return await self.bus.request_approval(scope, tool, approval_detail(tool, args), reason)
-
         implementer = load_agent("implementer", self.config.models.implementer)
         prompt = implementer.prompt + "\n\n" + bootstrap.environment_section(ws.repo, ws.path, "implementer")
         return ClaudeAgentOptions(
@@ -369,7 +364,8 @@ class TaskManager:
             allowed_tools=IMPLEMENTER_TOOLS,
             disallowed_tools=["PowerShell", "Agent", "Task", "WebSearch", "WebFetch"],
             hooks={"PreToolUse": [
-                guard_hook([ws.as_root()], ws.path, approve, self.config.auto_approve),
+                guard_hook([ws.as_root()], ws.path, self.bus.approver({"task_id": ws.task_id}),
+                           ApprovalPolicy(self.config.auto_approve, self.store.approval_rules)),
                 bootstrap.dependency_link_hook(ws.path, lambda links, command: self._unlinked(ws.task_id, links, command)),
             ]},
             setting_sources=["project"],

@@ -10,7 +10,8 @@ export function Approvals() {
   const conversations = useApp((s) => s.conversations)
 
   if (approvals.length === 0) return null
-  const answer = (id: string, allow: boolean) => send({ type: 'approve', id, allow })
+  // remember: allow this kind of call (a.reason) from now on, without asking.
+  const answer = (id: string, allow: boolean, remember = false) => send({ type: 'approve', id, allow, remember })
   const origin = (a: Approval) => {
     if (a.task_id) return `Task: ${tasks.find((t) => t.id === a.task_id)?.title ?? a.task_id}`
     if (a.workspace) return `Review of ${a.workspace}`
@@ -32,6 +33,11 @@ export function Approvals() {
           </div>
           <div className="approval-actions">
             <button className="btn" onClick={() => answer(a.id, false)}>Deny</button>
+            {a.rememberable && (
+              <button className="btn" onClick={() => answer(a.id, true, true)} title={`Stop asking before agents ${a.reason}`}>
+                Always allow
+              </button>
+            )}
             <button className="btn primary" onClick={() => answer(a.id, true)}>Allow</button>
           </div>
         </div>

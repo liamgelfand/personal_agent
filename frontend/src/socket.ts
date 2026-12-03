@@ -1,7 +1,7 @@
 // One WebSocket for all live events (see src/personal_agent/server.py). Reconnects on drop.
 import { notify } from './notify'
 import { hasUnsavedEdits, useApp } from './store'
-import type { AdminState, AgentEvent, Approval, Conversation, Review, Task } from './types'
+import type { AdminState, AgentEvent, Approval, ApprovalRules, Conversation, Review, Task } from './types'
 
 type ServerEvent = { type: string; [key: string]: unknown }
 
@@ -80,6 +80,9 @@ function handle(e: ServerEvent) {
         if (from && from !== s.activeConv) set({ unseenConvs: { ...s.unseenConvs, [from]: true } })
         notify('Approval needed', `The agent wants to ${e.reason}.`, e.id as string)
       }
+      return
+    case 'approval_rules':
+      set({ approvalRules: e as unknown as ApprovalRules })
       return
     case 'approval_resolved':
       set({ approvals: s.approvals.filter((a) => a.id !== e.id) })

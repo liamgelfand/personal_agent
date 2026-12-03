@@ -80,7 +80,8 @@ http://127.0.0.1:5173.
 - **Tasks**: follow a task's log, open its worktree, stop it, merge it into your checkout,
   open a pull request, or discard it.
 - **Approvals**: commits, pushes, package installs, and similar commands pause the agent until
-  you allow or deny them.
+  you allow or deny them. **Always allow** stops asking for that kind of action; the shield button
+  in the top bar lists what you allowed and takes it back.
 - **Terminal**: ``Ctrl+` `` or the terminal button in the top bar opens a docked shell under the
   editor, with tabs for up to 8 terminals and a draggable height. A new terminal starts in the
   project selected in the top bar (in its task worktree if one is selected).
@@ -106,10 +107,17 @@ A guard runs before every tool call. In Agent mode, agents can read and edit fil
 start tasks in every project. Chat mode is read-only everywhere. Files outside the workspace and
 the listed repos are blocked.
 
-Always blocked: force-push, pushing to main/master, `git reset --hard`, `git clean -f`,
-`gh repo delete`, and the PowerShell tool. Always needs approval: merging a PR.
-With `auto_approve: false` also: `git commit`, `git push`, `gh pr/issue create|edit|comment`,
-package installs, `curl | sh`, `docker`.
+Always blocked: force-push (including `+refspec`), pushing to main/master, `git reset --hard`,
+`git clean -f`, `gh repo delete`, the PowerShell tool, and this app's private data (`data/`: the
+remote access token, database, checkpoints, browser profile; logs stay readable).
+
+Always needs approval, even with `auto_approve`: merging a PR; editing `config.yaml`, `.env` or
+`guards.py`; and outside a task worktree, commands that throw away uncommitted work (`git checkout --`,
+`git restore`, `git stash drop`, `git branch -D`, ...), which Undo can't bring back.
+
+Needs approval unless `auto_approve` is on or you chose **Always allow** for that kind: `git commit`,
+`git push`, `gh pr/issue create|edit|comment`, package installs, `curl | sh`, `docker`, and edits to
+this app's own code (`src/personal_agent/`, `agents/`).
 Bash in writable workspaces can still reach anything your user account can, so this is a
 guardrail, not a sandbox. Only delegate repos you are comfortable with an agent changing.
 

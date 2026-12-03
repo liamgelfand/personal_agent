@@ -16,6 +16,7 @@ CONFIG_PATH = Path(os.environ.get("PERSONAL_AGENT_CONFIG") or PROJECT_ROOT / "co
 DATA_DIR = PROJECT_ROOT / "data"
 SCRATCH_DIR = DATA_DIR / "scratch"  # working directory for conversations with no repo
 WORKTREES_DIR = DATA_DIR / "worktrees"  # one git worktree per agent task
+LOGS_DIR = DATA_DIR / "logs"
 
 
 class Access(str, Enum):
@@ -93,11 +94,13 @@ class Config(BaseModel):
     remote: Remote = Field(default_factory=Remote)
     notifications: Notifications = Field(default_factory=Notifications)
     terminal: TerminalSettings = Field(default_factory=TerminalSettings)
+    # true: everything that would ask for approval runs without prompting (commits, pushes, PRs, installs,
+    # edits to this app's code). Some things always ask: merging a PR, editing config.yaml/.env/guards.py,
+    # and discarding uncommitted work outside a task worktree. Hard blocks (force push, push to main,
+    # reset --hard) still apply. Short of this, "Always allow" on an approval skips asking for one kind.
+    auto_approve: bool = False
     # "subscription": always use your claude.ai plan login (API keys in the environment are ignored).
     # "api": allow ANTHROPIC_API_KEY to be used, billed to your Claude Platform account.
-    # true: commits, pushes, PRs, installs and edits to config/guards run without prompting. Merging a PR
-    # always asks, and hard blocks (force push, push to main, reset --hard) still apply.
-    auto_approve: bool = False
     billing: Literal["subscription", "api"] = "subscription"
 
     @field_validator("workspace")

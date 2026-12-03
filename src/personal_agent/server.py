@@ -129,6 +129,16 @@ def host_allowed(host: str | None, remote_enabled: bool) -> bool:
     return hostname in LOOPBACK
 
 
+# A reverse proxy on this computer (e.g. `tailscale serve`) makes remote devices connect from
+# 127.0.0.1; it says so in these headers, and then the request is not treated as local.
+FORWARDED_HEADERS = ("forwarded", "x-forwarded-for", "x-real-ip")
+
+
+def from_this_computer(client_host: str | None, headers) -> bool:
+    """Whether a request comes from this computer itself, not a device reaching it through a proxy."""
+    return client_host in LOOPBACK and not any(h in headers for h in FORWARDED_HEADERS)
+
+
 def signed_in(cookies: dict[str, str]) -> bool:
     return not config.remote.enabled or remote.valid(cookies.get(remote.COOKIE))
 
@@ -190,7 +200,7 @@ def login(body: Login, request: Request) -> JSONResponse:
 
 @app.get("/api/remote")
 def remote_info(request: Request) -> dict:
-    local = request.client is not None and request.client.host in LOOPBACK
+    local = from_this_computer(request.client.host if request.client else None, request.headers)
     info = {
         "enabled": config.remote.enabled,
         "port": config.port,
@@ -216,7 +226,7 @@ def open_url(body: OpenUrl, request: Request) -> dict:
     """Open a link from the app in the default browser, so the app window itself never navigates away."""
     if not web_url(body.url):
         raise HTTPException(400, "only http and https links can be opened")
-    if request.client is None or request.client.host not in LOOPBACK:
+    if not from_this_computer(request.client.host if request.client else None, request.headers):
         raise HTTPException(403, "links open on this computer only; open it on your device instead")
     launcher.open_in_browser(body.url)
     return {"ok": True}
@@ -601,6 +611,31 @@ async def start_review(repo: str, task: str | None = None) -> dict:
     return {"started": True}
 
 
+# approval rules: kinds of calls the user chose to always allow
+
+def approval_rules_info() -> dict:
+    return {"auto_approve": config.auto_approve, "rules": store.approval_rules()}
+
+
+async def remember_approval(reason: str) -> None:
+    store.add_approval_rule(reason)
+    bus.allow_waiting(reason)  # other agents already waiting on the same kind of call go ahead too
+    await bus.publish({"type": "approval_rules", **approval_rules_info()})
+
+
+@app.get("/api/approval-rules")
+def list_approval_rules() -> dict:
+    return approval_rules_info()
+
+
+@app.delete("/api/approval-rules")
+async def delete_approval_rule(reason: str) -> dict:
+    store.remove_approval_rule(reason)
+    info = approval_rules_info()
+    await bus.publish({"type": "approval_rules", **info})
+    return info
+
+
 # live events
 
 @app.websocket("/api/ws")
@@ -627,7 +662,10 @@ async def events(ws: WebSocket) -> None:
                 elif kind == "stop":
                     chats.stop(msg["conversation_id"])
                 elif kind == "approve":
-                    bus.resolve(msg["id"], bool(msg["allow"]))
+                    allow = bool(msg["allow"])
+                    if allow and msg.get("remember") and (reason := bus.rememberable_reason(msg["id"])):
+                        await remember_approval(reason)
+                    bus.resolve(msg["id"], allow)
             except (KeyError, TypeError, AttributeError, ValueError):
                 # A malformed message is answered, not fatal to the connection.
                 await ws.send_json({"type": "error", "message": "malformed message"})
@@ -637,10 +675,10 @@ async def events(ws: WebSocket) -> None:
         bus.clients.discard(ws)
 
 
-def terminal_client_allowed(client_host: str | None) -> bool:
+def terminal_client_allowed(client_host: str | None, headers) -> bool:
     """A terminal is a shell on this computer, so by default only this computer gets one. Remote devices
     (already signed in, see signed_in) only with remote access on and terminal.allow_remote set."""
-    if client_host in LOOPBACK:
+    if from_this_computer(client_host, headers):
         return True
     return config.remote.enabled and config.terminal.allow_remote
 
@@ -663,7 +701,7 @@ async def terminal_ws(ws: WebSocket) -> None:
     params = ws.query_params
     key = params.get("id", "")[:64]
     try:
-        if not terminal_client_allowed(ws.client.host if ws.client else None):
+        if not terminal_client_allowed(ws.client.host if ws.client else None, ws.headers):
             raise TerminalError("terminals open on this computer only (see terminal.allow_remote in config.yaml)")
         if not key:
             raise TerminalError("missing terminal id")

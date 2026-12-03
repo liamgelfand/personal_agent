@@ -489,7 +489,8 @@ def test_open_url_accepts_web_links_only(monkeypatch):
 
     from personal_agent import server
 
-    local, phone = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")), SimpleNamespace(client=SimpleNamespace(host="100.64.0.5"))
+    local = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={})
+    phone = SimpleNamespace(client=SimpleNamespace(host="100.64.0.5"), headers={})
     opened = []
     monkeypatch.setattr(server.launcher, "open_in_browser", opened.append)
     assert server.open_url(server.OpenUrl(url="https://example.com/a?b=1"), local) == {"ok": True}

@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS runs (
     cost_usd REAL,
     is_error INTEGER
 );
+CREATE TABLE IF NOT EXISTS approval_rules (
+    reason TEXT PRIMARY KEY,   -- a kind of call the user chose to always allow, e.g. "create a commit"
+    created_at REAL NOT NULL
+);
 -- Full-text index of what was said (user messages and replies), for History search.
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(text);
 CREATE TRIGGER IF NOT EXISTS events_fts_insert AFTER INSERT ON events
@@ -292,6 +296,19 @@ class Store:
     def review(self, root: str) -> dict[str, Any] | None:
         row = self.db.execute("SELECT payload, created_at FROM reviews WHERE root = ?", (root,)).fetchone()
         return {**json.loads(row["payload"]), "created_at": row["created_at"]} if row else None
+
+    # approval rules
+
+    def approval_rules(self) -> list[str]:
+        return [r["reason"] for r in self.db.execute("SELECT reason FROM approval_rules ORDER BY created_at")]
+
+    def add_approval_rule(self, reason: str) -> None:
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO approval_rules VALUES (?, ?)", (reason, time.time()))
+
+    def remove_approval_rule(self, reason: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM approval_rules WHERE reason = ?", (reason,))
 
     # runs (cost accounting)
 

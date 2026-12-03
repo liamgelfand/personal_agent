@@ -95,6 +95,9 @@ export type AuthStatus = {
   error?: string
 }
 
+// Kinds of calls (approval reasons) that go ahead without asking; auto_approve allows all of them.
+export type ApprovalRules = { auto_approve: boolean; rules: string[] }
+
 export type UsageWindow = { utilization: number; resetsAt: number; status: string }
 
 export type Approval = {
@@ -102,6 +105,7 @@ export type Approval = {
   tool: string
   summary: string
   reason: string
+  rememberable: boolean // the user may always allow this kind of call (reason)
   conversation_id?: string
   task_id?: string
   workspace?: string
