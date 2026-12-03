@@ -84,6 +84,13 @@ function PullRequestState({ task }: { task: Task }) {
   )
 }
 
+// Best-of-N: which attempt this is, and whether the judge kept it.
+function AttemptBadge({ task }: { task: Task }) {
+  if (!task.group_id || !task.attempt) return null
+  const verdict = task.chosen === 1 ? ' · chosen' : task.chosen === 0 ? ' · not chosen' : ''
+  return <span className={`tag ${task.chosen === 1 ? 'ok' : ''}`}>Attempt {task.attempt}{verdict}</span>
+}
+
 export function TasksPanel({ repo }: { repo: string }) {
   const tasks = useApp((s) => s.tasks).filter((t) => t.repo === repo && t.status !== 'discarded')
   const workspace = useApp((s) => s.workspace)
@@ -170,6 +177,7 @@ export function TasksPanel({ repo }: { repo: string }) {
               <GitBranch size={12} />
               <span className="ellipsis mono" title={t.branch}>{t.branch}</span>
             </div>
+            <AttemptBadge task={t} />
             {t.error && <div className="error-text small">{t.error}</div>}
             {t.timing && <div className="faint small" title="Time per phase">{t.timing}</div>}
             {t.finish_error && !merged && <div className="warn-text small">{t.finish_error}</div>}

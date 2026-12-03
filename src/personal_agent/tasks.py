@@ -19,7 +19,7 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions
 
-from . import bootstrap, github, gitops, secretscan
+from . import bootstrap, github, gitops, judge, secretscan
 from .agents import NO_ATTRIBUTION, load_agent
 from .bus import Bus
 from .config import WORKTREES_DIR, Access, Config
@@ -33,6 +33,7 @@ IMPLEMENTER_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "Bash
 ACTIVE = {"queued", "implementing", "reviewing", "fixing"}
 PHASES = {"implementing", "reviewing", "fixing"}
 SETTLED = {"ready", "failed", "stopped"}  # finished, with the worktree kept for the user
+MAX_ATTEMPTS = 3  # best-of-N: independent attempts at one task
 MAX_RESUME_ATTEMPTS = 3
 FIX_PROMPT = (
     "The reviewer found issues to fix. Fix every blocking and should_fix finding below, then re-verify: "
@@ -86,6 +87,11 @@ def _duration(seconds: float, short: bool = False) -> str:
     return f"{round(seconds / 60)}m" if short else f"{minutes}m {secs}s"
 
 
+def _group_key(group_id: str) -> str:
+    """Where a group's verdict is kept (in the reviews table: it is the judge's review of the attempts)."""
+    return f"group:{group_id}"
+
+
 class ResumeFailed(RuntimeError):
     """A resumed implementer session failed before doing any work (e.g. its session file is gone)."""
 
@@ -100,6 +106,9 @@ class TaskManager:
         self.stopping: set[str] = set()
         # One finish step per task at a time, e.g. the pipeline's and an "Open PR" click.
         self.finish_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        # Best-of-N: one judgement per group of attempts, and the judge runs still going.
+        self.group_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.judging: set[asyncio.Task] = set()
         # Set when the server begins shutting down. Agent runs then fail or end early (on a console
         # Ctrl+C the Claude children get the signal too); those endings must not become a final status.
         self.shutting_down = False
@@ -111,7 +120,7 @@ class TaskManager:
         kill: about 15s at worst), so wait for that rather than leave a process editing the worktree.
         """
         self.shutting_down = True
-        jobs = set(self.running.values())
+        jobs = set(self.running.values()) | self.judging
         for job in jobs:
             job.cancel()
         if jobs:
@@ -143,6 +152,9 @@ class TaskManager:
             else:
                 self.store.update_task(task["id"], resume_attempts=task["resume_attempts"] + 1)
                 self.running[task["id"]] = asyncio.create_task(self._pipeline(task["id"], resume=True))
+        # Attempts that all finished while the judge was interrupted (or before it ran) get judged now.
+        for group_id in {t["group_id"] for t in self.store.tasks() if t["group_id"]}:
+            self._judge_later(group_id)
 
     async def _publish_task(self, task_id: str, **fields: Any) -> dict[str, Any]:
         task = self.store.update_task(task_id, **fields)
@@ -159,7 +171,25 @@ class TaskManager:
         self.store.add_event(event, task_id=task_id)
         await self.bus.publish({**event, "task_id": task_id})
 
-    async def create(self, repo_name: str, title: str, spec: str, conversation_id: str | None) -> dict[str, Any]:
+    async def create_attempts(
+        self, repo_name: str, title: str, spec: str, conversation_id: str | None, attempts: int,
+    ) -> list[dict[str, Any]]:
+        """Best-of-N: `attempts` independent tasks for the same spec. Once all have finished, a judge
+        picks one to keep and only that one gets a PR. One attempt is just a task."""
+        if not 1 <= attempts <= MAX_ATTEMPTS:
+            raise ValueError(f"attempts must be between 1 and {MAX_ATTEMPTS}")
+        if attempts == 1:
+            return [await self.create(repo_name, title, spec, conversation_id)]
+        group_id = uuid.uuid4().hex[:8]
+        return [
+            await self.create(repo_name, title, spec, conversation_id, group_id=group_id, attempt=n)
+            for n in range(1, attempts + 1)
+        ]
+
+    async def create(
+        self, repo_name: str, title: str, spec: str, conversation_id: str | None,
+        group_id: str | None = None, attempt: int | None = None,
+    ) -> dict[str, Any]:
         repo = self.config.repo(repo_name)
         if repo.access is not Access.WRITE:
             raise PermissionError(f"repo '{repo_name}' is read-only")
@@ -174,6 +204,7 @@ class TaskManager:
             task = self.store.create_task(
                 id=task_id, conversation_id=conversation_id, repo=repo.name, title=title, spec=spec,
                 branch=branch, base_sha=await gitops.head_sha(worktree), worktree=str(worktree),
+                group_id=group_id, attempt=attempt,
             )
         except BaseException:
             await gitops.remove_worktree(repo.path, worktree, branch)  # without a task row nothing else would
@@ -599,6 +630,10 @@ class TaskManager:
                 fields = {"finish_error": "the final review still has open findings, so no PR was opened; "
                                           "fix them, or use Open PR for a draft PR that lists them"}
                 await self._emit(task_id, {"type": "warning", "message": fields["finish_error"]})
+            elif self._awaiting_judgement(task):
+                fields = {}
+                text = "Done. Waiting for the other attempts; then the best one gets the PR"
+                await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": text})
             else:
                 fields = await self._finish(task_id)
             await self._publish_task(task_id, status="ready", timing=summary, follow_up=None, **fields)
@@ -618,3 +653,42 @@ class TaskManager:
             self.running.pop(task_id, None)
             self.discarding.discard(task_id)
             self.stopping.discard(task_id)
+            if task["group_id"] and not self.shutting_down:
+                self._judge_later(task["group_id"])
+
+    # best-of-N
+
+    def _awaiting_judgement(self, task: dict[str, Any]) -> bool:
+        return bool(task["group_id"]) and self.store.review(_group_key(task["group_id"])) is None
+
+    def _judge_later(self, group_id: str) -> None:
+        job = asyncio.create_task(self.judge_if_complete(group_id))
+        self.judging.add(job)
+        job.add_done_callback(self.judging.discard)
+
+    async def judge_if_complete(self, group_id: str) -> None:
+        """Once every attempt in the group has finished, pick the one to keep (once per group) and
+        finish it: push and open its PR, if its review is clean."""
+        async with self.group_locks[group_id]:
+            attempts = self.store.group_tasks(group_id)
+            if self.store.review(_group_key(group_id)) or any(
+                t["status"] in ACTIVE or t["id"] in self.running for t in attempts
+            ):
+                return
+            ready = [t for t in attempts if t["status"] == "ready"]
+            if not ready:
+                verdict = {"winner": None, "summary": "No attempt finished successfully.", "ranking": []}
+            elif len(ready) == 1:
+                verdict = {"winner": ready[0]["id"], "summary": "Only this attempt finished.", "ranking": []}
+            else:
+                verdict = await judge.judge_attempts(self.config, self.store, self.bus, group_id, ready)
+            self.store.save_review(_group_key(group_id), verdict)
+            winner = next((t for t in attempts if t["id"] == verdict["winner"]), None)
+            for t in attempts:
+                chosen = t["id"] == verdict["winner"]
+                text = ("This attempt was chosen. " if chosen else
+                        f"Attempt {winner['attempt']} was chosen. " if winner else "") + verdict["summary"]
+                await self._emit(t["id"], {"type": "text", "agent": "judge", "text": text})
+                await self._publish_task(t["id"], chosen=int(chosen))
+            if winner and judge.clean_review(self.store, winner):
+                await self.finish(winner["id"])

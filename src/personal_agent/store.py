@@ -57,6 +57,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     pr_comments INTEGER NOT NULL DEFAULT 0,  -- review feedback on the PR (comments and reviews)
     finish_error TEXT,         -- why the push/PR after review failed; the task stays ready
     follow_up TEXT,            -- the follow-up instruction being worked on (see TaskManager.follow_up)
+    group_id TEXT,             -- best-of-N: the attempts at one task share this
+    attempt INTEGER,           -- best-of-N: which attempt (1, 2, 3)
+    chosen INTEGER,            -- best-of-N: 1 for the attempt the judge kept, 0 for the others
     error TEXT,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
@@ -178,6 +181,9 @@ class Store:
             ("pr_checks", "TEXT"),
             ("pr_review", "TEXT"),
             ("pr_comments", "INTEGER NOT NULL DEFAULT 0"),
+            ("group_id", "TEXT"),
+            ("attempt", "INTEGER"),
+            ("chosen", "INTEGER"),
         ):
             if name not in task_columns:
                 with self.db:
@@ -296,6 +302,11 @@ class Store:
             )
         else:
             rows = self.db.execute("SELECT * FROM tasks WHERE status != 'discarded' ORDER BY created_at DESC")
+        return [_task(r) for r in rows]
+
+    def group_tasks(self, group_id: str) -> list[dict[str, Any]]:
+        """Best-of-N: the attempts sharing group_id, by attempt number (discarded ones included)."""
+        rows = self.db.execute("SELECT * FROM tasks WHERE group_id = ? ORDER BY attempt", (group_id,))
         return [_task(r) for r in rows]
 
     def update_task(self, task_id: str, **fields: Any) -> dict[str, Any] | None:

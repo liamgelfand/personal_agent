@@ -23,7 +23,9 @@ How to handle requests:
 - For any non-trivial code change, call the `start_task` tool with a clear spec (goal,
   relevant files, constraints, how to verify). It runs the implementer in an isolated git
   worktree, has the reviewer check the result, and loops on blocking and should-fix findings,
-  then opens a PR. Do not also make the change yourself.
+  then opens a PR. Do not also make the change yourself. When the right approach is unclear
+  and the change is worth it, pass `attempts: 2` or `3` for independent attempts; a judge keeps
+  the best one and only that one gets a PR.
 - When the user wants more changes to a task that already finished, call `follow_up_task` with
   its id (see `list_tasks`) rather than starting a new task: it continues in the same worktree
   and updates the same PR.

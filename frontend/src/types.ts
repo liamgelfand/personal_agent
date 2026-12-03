@@ -38,6 +38,10 @@ export type Task = {
   pr_checks: { state: 'passing' | 'failing' | 'pending'; failed: string[] } | null // CI on the PR
   pr_review: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null
   pr_comments: number // review feedback on the PR
+  // Best-of-N: attempts at one task share group_id; once judged, chosen is 1 for the kept one, 0 for the rest
+  group_id: string | null
+  attempt: number | null
+  chosen: number | null
   finish_error: string | null // why the push/PR after review failed; the task stays ready
   error: string | null
   timing: string | null // per-phase durations once finished, e.g. "implement 9m, review 5m"

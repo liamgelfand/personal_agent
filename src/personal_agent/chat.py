@@ -46,6 +46,16 @@ TITLE_PROJECTS = (
     "\n\nThe assistant worked in these projects: {projects}. Start the title with the project name "
     "(shortened if long, e.g. 'Geospatial') and a colon; for several projects, name the main one."
 )
+START_TASK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "repo": {"type": "string"},
+        "title": {"type": "string"},
+        "spec": {"type": "string"},
+        "attempts": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+    },
+    "required": ["repo", "title", "spec"],
+}
 # Claude Code refuses a truncating resume whose discarded range holds more than the dropped turn.
 FORK_REJECTED = "Resume rejected by --resume-drops-turn:"
 
@@ -236,8 +246,9 @@ class ChatManager:
             "Start an implementation task in one project: the implementer agent works in an isolated git "
             "worktree, then the reviewer checks it and the implementer fixes blocking findings. Returns "
             "immediately; the task runs in the background and the user reviews the diff in the IDE. "
-            "`repo` is the project's name (its folder name).",
-            {"repo": str, "title": str, "spec": str},
+            "`repo` is the project's name (its folder name). `attempts` (1-3, default 1) runs that many "
+            "independent attempts; a judge then keeps the best one.",
+            START_TASK_SCHEMA,
         )
         async def start_task(args: dict[str, Any]) -> dict[str, Any]:
             try:
@@ -246,9 +257,13 @@ class ChatManager:
                 names = ", ".join(r.name for r in self.config.repos)
                 return {"content": [{"type": "text", "text": f"Unknown repo '{args['repo']}'. Projects: {names}"}],
                         "is_error": True}
-            task = await self.tasks.create(args["repo"], args["title"], args["spec"], conv_id)
-            await self._emit(conv_id, {"type": "task_link", "task_id": task["id"], "title": task["title"]})
-            return {"content": [{"type": "text", "text": f"Started task {task['id']} on branch {task['branch']}."}]}
+            tasks = await self.tasks.create_attempts(
+                args["repo"], args["title"], args["spec"], conv_id, int(args.get("attempts") or 1)
+            )
+            for task in tasks:
+                await self._emit(conv_id, {"type": "task_link", "task_id": task["id"], "title": task["title"]})
+            started = ", ".join(f"{t['id']} on branch {t['branch']}" for t in tasks)
+            return {"content": [{"type": "text", "text": f"Started {started}."}]}
 
         @tool("list_tasks", "List agent tasks with their status. `repo` limits it to one project; empty lists all.",
               {"repo": str})

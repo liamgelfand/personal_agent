@@ -186,7 +186,9 @@ function UserMessage({ text, convId, index }: { text: string; convId: string; in
   )
 }
 
-const AGENT_NAMES: Record<string, string> = { subagent: 'Subagent', implementer: 'Implementer', reviewer: 'Reviewer' }
+const AGENT_NAMES: Record<string, string> = {
+  subagent: 'Subagent', implementer: 'Implementer', reviewer: 'Reviewer', judge: 'Judge',
+}
 
 // `edit` makes user messages editable (conversations only, not task logs).
 export function EventView({ event, edit }: { event: AgentEvent; edit?: { convId: string; index: number } }) {

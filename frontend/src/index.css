@@ -136,6 +136,7 @@ svg { flex-shrink: 0; }
   display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px;
   font-size: 11px; font-weight: 500; color: var(--text-2); background: var(--surface-3); white-space: nowrap;
 }
+.tag.ok { color: var(--ok); }
 
 /* layout */
 .ide { display: flex; flex-direction: column; height: 100vh; }

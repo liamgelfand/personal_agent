@@ -1237,16 +1237,20 @@ async def test_start_task_takes_the_repo_by_name(chat):
     created = []
 
     class Tasks:
-        async def create(self, repo, title, spec, conversation_id):
-            created.append(repo)
-            return {"id": "t1", "title": title, "branch": "agent/x"}
+        async def create_attempts(self, repo, title, spec, conversation_id, attempts):
+            created.append((repo, attempts))
+            return [{"id": f"t{n}", "title": title, "branch": f"agent/x{n}"} for n in range(1, attempts + 1)]
 
     manager.tasks = Tasks()
     start = next(t for t in _sdk_tools(manager, conv_id) if t.name == "start_task")
     bad = await start.handler({"repo": "nope", "title": "x", "spec": "y"})
     assert bad.get("is_error") and "Unknown repo 'nope'" in bad["content"][0]["text"] and created == []
     good = await start.handler({"repo": "r", "title": "Add x", "spec": "y"})
-    assert "Started task t1" in good["content"][0]["text"] and created == ["r"]
+    assert good["content"][0]["text"] == "Started t1 on branch agent/x1." and created == [("r", 1)]
+    several = await start.handler({"repo": "r", "title": "Add x", "spec": "y", "attempts": 2})
+    assert "t1 on branch agent/x1, t2 on branch agent/x2" in several["content"][0]["text"]
+    links = [e["task_id"] for e in store.events(conversation_id=conv_id) if e["type"] == "task_link"]
+    assert links == ["t1", "t1", "t2"]
 
 
 def _sdk_tools(manager, conv_id):

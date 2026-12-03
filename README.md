@@ -83,6 +83,9 @@ http://127.0.0.1:5173.
   too, with `follow_up_task`). At most `max_parallel_tasks` tasks (default 2) work at once; the
   rest wait in a queue. Before anything is pushed, the added lines are scanned for credentials
   (private keys, GitHub/AWS/Anthropic/OpenAI/Slack/Google/Stripe keys); a hit stops the push.
+- **Best of N**: for a change where the approach is unclear, ask for 2 or 3 attempts (the
+  orchestrator's `start_task` takes `attempts`). Each runs as its own task; once all have finished,
+  a read-only judge compares their diffs and reviews, and only the chosen one gets a PR.
 - **Pull requests**: every `pr_sync_minutes` (default 5) the server checks task PRs on GitHub. A PR
   merged there retires its task and removes the worktree; the task card shows CI and review state,
   and **Fix CI** / **Address review** hand failing checks or review comments back to the task.
