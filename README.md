@@ -115,6 +115,16 @@ See `config.example.yaml` for every option: the workspace and repos, models per 
 remote access, and notifications. Set `workspace` to the folder holding your projects: every
 folder in it becomes a project the agents can read and change, with no per-repo access levels.
 
+### Agents' settings, MCP servers and schedules
+
+- `agents.user_settings: true` also loads your user-level Claude Code settings (`~/.claude`) into
+  every agent. Off by default, because your personal hooks and permissions then apply to them too.
+- `agents.mcp_servers` gives Agent-mode chats extra MCP servers. Each server's tools ask for approval
+  (**Always allow** trusts one server).
+- `schedules` start tasks at cron times, e.g. a weekly dependency update. They run while the server
+  runs; a run missed while it was stopped happens once at the next start (within 7 days). The Tasks
+  panel lists them with their next time and **Run now**.
+
 ### Billing
 
 `billing: subscription` (the default) removes `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`

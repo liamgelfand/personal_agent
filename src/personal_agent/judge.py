@@ -96,7 +96,7 @@ async def judge_attempts(
         tools=JUDGE_TOOLS,
         allowed_tools=JUDGE_TOOLS,
         hooks={"PreToolUse": [guard_hook(roots, folder, bus.approver({"task_id": first["id"]}), ApprovalPolicy())]},
-        setting_sources=["project"],
+        setting_sources=config.agents.setting_sources,
         output_format={"type": "json_schema", "schema": JUDGE_SCHEMA},
         max_turns=40,
     )

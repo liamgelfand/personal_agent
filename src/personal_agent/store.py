@@ -80,6 +80,10 @@ CREATE TABLE IF NOT EXISTS runs (
     cost_usd REAL,
     is_error INTEGER
 );
+CREATE TABLE IF NOT EXISTS schedule_runs (
+    name TEXT PRIMARY KEY,     -- a schedule from config.yaml
+    last_run REAL NOT NULL     -- the due time (epoch seconds) of its latest run
+);
 CREATE TABLE IF NOT EXISTS approval_rules (
     reason TEXT PRIMARY KEY,   -- a kind of call the user chose to always allow, e.g. "create a commit"
     created_at REAL NOT NULL
@@ -334,6 +338,19 @@ class Store:
     def review(self, root: str) -> dict[str, Any] | None:
         row = self.db.execute("SELECT payload, created_at FROM reviews WHERE root = ?", (root,)).fetchone()
         return {**json.loads(row["payload"]), "created_at": row["created_at"]} if row else None
+
+    # schedules
+
+    def schedule_last_run(self, name: str) -> float | None:
+        row = self.db.execute("SELECT last_run FROM schedule_runs WHERE name = ?", (name,)).fetchone()
+        return row["last_run"] if row else None
+
+    def set_schedule_last_run(self, name: str, when: float) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO schedule_runs VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET last_run = excluded.last_run",
+                (name, when),
+            )
 
     # approval rules
 

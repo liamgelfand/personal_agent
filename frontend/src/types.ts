@@ -98,6 +98,9 @@ export type Branch = { name: string; upstream: string | null; ahead: number; beh
 export type BranchState = { current: string | null; branches: Branch[] }
 export type Commit = { sha: string; short: string; author: string; time: number; subject: string }
 
+// A scheduled task from config.yaml (times in epoch seconds; next_run null: not within a month).
+export type ScheduleInfo = { name: string; cron: string; repo: string; last_run: number | null; next_run: number | null }
+
 export type FileStatus = {
   path: string
   index: string

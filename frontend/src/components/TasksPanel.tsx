@@ -1,10 +1,10 @@
 import { ExternalLink, GitBranch, GitMerge, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { openExternal, openUrl, reserveTab } from '../links'
 import { tabId, useApp } from '../store'
 import { ACTIVE_STATUSES, SETTLED_STATUSES, useTaskNotices } from '../tasks'
-import type { Task, TaskStatus } from '../types'
+import type { ScheduleInfo, Task, TaskStatus } from '../types'
 
 export function StatusDot({ status }: { status: TaskStatus }) {
   const tone = ACTIVE_STATUSES.has(status) ? 'live'
@@ -91,6 +91,49 @@ function AttemptBadge({ task }: { task: Task }) {
   return <span className={`tag ${task.chosen === 1 ? 'ok' : ''}`}>Attempt {task.attempt}{verdict}</span>
 }
 
+// config.yaml's scheduled tasks for this repo: when each runs next, and a way to run one now.
+function Schedules({ repo }: { repo: string }) {
+  const showError = useApp((s) => s.showError)
+  const showInfo = useApp((s) => s.showInfo)
+  const [schedules, setSchedules] = useState<ScheduleInfo[]>([])
+
+  useEffect(() => {
+    api.schedules().then(setSchedules, showError)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const mine = schedules.filter((s) => s.repo === repo)
+  if (!mine.length) return null
+
+  async function runNow(name: string) {
+    try {
+      await api.runSchedule(name)
+      showInfo(`Started ${name}`)
+      setSchedules(await api.schedules())
+    } catch (e) {
+      showError(e)
+    }
+  }
+
+  return (
+    <section>
+      <h3 className="section-title">Scheduled</h3>
+      {mine.map((s) => (
+        <div key={s.name} className="change-row" title={`cron: ${s.cron}`}>
+          <span className="change-path">
+            <span>{s.name}</span>
+            <span className="dir">
+              {s.next_run ? `next ${new Date(s.next_run * 1000).toLocaleString()}` : 'not within a month'}
+            </span>
+          </span>
+          <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+            <button className="text-btn" onClick={() => runNow(s.name)}>Run now</button>
+          </span>
+        </div>
+      ))}
+    </section>
+  )
+}
+
 export function TasksPanel({ repo }: { repo: string }) {
   const tasks = useApp((s) => s.tasks).filter((t) => t.repo === repo && t.status !== 'discarded')
   const workspace = useApp((s) => s.workspace)
@@ -150,6 +193,7 @@ export function TasksPanel({ repo }: { repo: string }) {
   return (
     <div className="panel-body">
       <TaskNotices />
+      <Schedules repo={repo} />
       {tasks.some((t) => t.pr_state === 'open') && (
         <div className="pad">
           <button

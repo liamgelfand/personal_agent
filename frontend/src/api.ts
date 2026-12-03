@@ -1,5 +1,5 @@
 import type {
-  AdminState, AgentEvent, ApprovalRules, BranchState, Commit, ModelChoices, AuthStatus, Conversation, GitStatus, Mode, RemoteInfo, Repo, Review, SearchMatch, Task,
+  AdminState, AgentEvent, ApprovalRules, BranchState, Commit, ModelChoices, ScheduleInfo, AuthStatus, Conversation, GitStatus, Mode, RemoteInfo, Repo, Review, SearchMatch, Task,
   WorkspaceRef,
 } from './types'
 
@@ -65,6 +65,8 @@ export const api = {
   addressReview: (id: string) => request<Task>('POST', `/api/tasks/${id}/address-review`),
   fixChecks: (id: string) => request<Task>('POST', `/api/tasks/${id}/fix-checks`),
   syncPullRequests: () => request('POST', '/api/tasks/sync'),
+  schedules: () => request<ScheduleInfo[]>('GET', '/api/schedules'),
+  runSchedule: (name: string) => request<Task[]>('POST', `/api/schedules/${encodeURIComponent(name)}/run`),
   openPr: (id: string) => request<{ url: string }>('POST', `/api/tasks/${id}/pr`),
   discardTask: (id: string) => request('DELETE', `/api/tasks/${id}`),
 

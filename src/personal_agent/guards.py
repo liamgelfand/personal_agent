@@ -84,6 +84,7 @@ SELF_SOURCE_REASON = "edit this app's own code"
 AGENT_DATA_DIRS = (WORKTREES_DIR.resolve(), SCRATCH_DIR.resolve())
 PRIVATE_DATA_IN_COMMAND = re.compile(r"remote_token|data[\\/]+(agent\.db|webview|checkpoints)", re.IGNORECASE)
 SHELL_WILDCARDS = re.compile(r"[*?\[\]{}$]")
+OWN_MCP_PREFIX = "mcp__workspace__"  # the app's own tools (start_task, ...): not an outside server
 
 # In read-only roots, Bash may only run these (every segment of a pipeline/chain).
 READ_ONLY_COMMANDS = {
@@ -248,6 +249,10 @@ def check_tool_use(
     """Return a deny/ask decision, or None if the call is allowed outright."""
     if tool_name == "PowerShell":
         return Decision("deny", "use Bash; PowerShell bypasses the command guard")
+    if tool_name.startswith("mcp__") and not tool_name.startswith(OWN_MCP_PREFIX):
+        # A configured MCP server can reach anything (a database, GitHub, the web); its calls ask, and
+        # "Always allow" trusts that one server.
+        return Decision("ask", f"use the {tool_name.split('__')[1]} MCP server")
     if tool_name in PATH_TOOLS:
         raw = next((tool_input[k] for k in PATH_KEYS if tool_input.get(k)), None)
         base = cwd

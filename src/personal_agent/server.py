@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import attachments, gitops, lifecycle, remote, services
 from .config import PROJECT_ROOT
-from .routes import access, admin, conversations, files, git, sockets, tasks
+from .routes import access, admin, conversations, files, git, schedules, sockets, tasks
 from .security import PUBLIC_PATHS, host_allowed, same_origin, signed_in
 from .watcher import watch
 from .workspace import FileConflict, WorkspaceError
@@ -67,6 +67,7 @@ async def lifespan(app: FastAPI):
         log.warning("Remote access on. Access token: %s  (also in %s)", remote.token(), remote.TOKEN_PATH)
     watcher = asyncio.create_task(watch(config, services.bus, services.admin))
     pr_sync = asyncio.create_task(services.pr_sync.run()) if config.pr_sync_minutes else None
+    scheduler = asyncio.create_task(services.scheduler.run()) if config.schedules else None
     lifetime = asyncio.create_task(lifecycle.run(
         services.idle, lifecycle.KeepAwake() if config.keep_awake else None,
         working=lambda: any(services.busy().values()),
@@ -76,8 +77,9 @@ async def lifespan(app: FastAPI):
     yield
     lifetime.cancel()
     watcher.cancel()
-    if pr_sync:
-        pr_sync.cancel()
+    for job in (pr_sync, scheduler):
+        if job:
+            job.cancel()
     await services.terminals.close_all()
     await services.tasks.shutdown()
 
@@ -117,7 +119,7 @@ async def git_error(request: Request, exc: gitops.GitError):
     return JSONResponse({"detail": str(exc)}, status_code=400)
 
 
-for module in (access, admin, conversations, tasks, files, git, sockets):
+for module in (access, admin, conversations, tasks, schedules, files, git, sockets):
     app.include_router(module.router)
 
 DIST = PROJECT_ROOT / "frontend" / "dist"

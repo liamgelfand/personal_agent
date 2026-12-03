@@ -421,7 +421,7 @@ class ChatManager:
         common = dict(
             cwd=cwd,
             add_dirs=[r.path for r in self.config.repos if r.path != cwd and cwd not in r.path.parents],
-            setting_sources=["project"],
+            setting_sources=self.config.agents.setting_sources,
             settings=NO_ATTRIBUTION,
             model=conv.get("model") or self.config.models.orchestrator,
             max_turns=self.config.max_turns,
@@ -445,6 +445,9 @@ class ChatManager:
             )
 
         can_start_tasks = bool(self.config.repos)
+        # The user's MCP servers from config.yaml; every call to one asks first (see guards.check_tool_use).
+        extra_servers = self.config.agents.mcp_servers
+        own_servers = {"workspace": self._workspace_server(conv_id)} if can_start_tasks else {}
         hooks = {"PreToolUse": [guard_hook(roots, cwd, approve, policy)]}
         if checkpoint:
             for event, matchers in checkpoint.hooks().items():
@@ -453,9 +456,9 @@ class ChatManager:
             **common,
             system_prompt={"type": "preset", "preset": "claude_code", "append": f"{ORCHESTRATOR_PROMPT}\n{context}"},
             agents=chat_subagents(self.config.models),
-            allowed_tools=BASE_TOOLS + (TASK_TOOLS if can_start_tasks else []),
+            allowed_tools=BASE_TOOLS + (TASK_TOOLS if can_start_tasks else []) + [f"mcp__{n}" for n in extra_servers],
             disallowed_tools=["PowerShell"],
-            mcp_servers={"workspace": self._workspace_server(conv_id)} if can_start_tasks else {},
+            mcp_servers={**extra_servers, **own_servers},
             hooks=hooks,
         )
 
