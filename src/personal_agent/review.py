@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions
@@ -62,11 +63,22 @@ def has_open_findings(review: dict[str, Any]) -> bool:
     return any(f["severity"] in ("blocking", "should_fix") for f in review.get("findings", []))
 
 
+async def has_changes(root: Path, base_sha: str | None) -> bool:
+    """Uncommitted changes, or (given the commit a task started from) commits made since then.
+
+    A task's implementer may commit despite being told not to; those commits still need a review.
+    """
+    if (await gitops.status(root))["files"]:
+        return True
+    return base_sha is not None and await gitops.head_sha(root) != base_sha
+
+
 async def review_workspace(
     ws: Workspace, config: Config, store: Store, bus: Bus, stats: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Review the workspace's changes; `stats`, if given, receives the run's turns and cost."""
-    if not (await gitops.status(ws.path))["files"]:
+    task = store.task(ws.task_id) if ws.task_id else None
+    if not await has_changes(ws.path, task["base_sha"] if task else None):
         review = {"verdict": "approve", "summary": "No changes to review.", "findings": []}
         store.save_review(ws.key, review)
         return review
@@ -79,7 +91,7 @@ async def review_workspace(
     reviewer = load_agent("reviewer", config.models.reviewer)
     system_prompt, prompt = reviewer.prompt, REVIEW_PROMPT
     hooks = [guard_hook([ws.as_root()], ws.path, approve, config.auto_approve)]
-    if ws.task_id and (task := store.task(ws.task_id)):
+    if task:
         system_prompt += "\n\n" + environment_section(ws.repo, ws.path, "reviewer")
         prompt = TASK_REVIEW_PROMPT.format(base=task["base_sha"])
 

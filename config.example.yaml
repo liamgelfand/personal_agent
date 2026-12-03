@@ -26,8 +26,9 @@ models:            # aliases ("opus", "sonnet", "haiku") or full model IDs
   researcher: sonnet
 
 max_turns: 60
-# Review rounds per task. A fix + re-review only follows a review with blocking findings;
-# should_fix and nit findings are listed in the review without another round.
+# Review rounds per task. A fix + re-review only follows a review with blocking or should_fix findings;
+# nits are listed in the review without another round. While any remain after the last round, no PR is
+# opened automatically (Open PR makes a draft that lists them).
 max_review_rounds: 2
 port: 8765
 # Closing the app window leaves the server running so agents can finish. It stops itself after this

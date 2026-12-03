@@ -33,5 +33,7 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
+# Only our suite: data/ holds scratch projects whose files pytest would otherwise collect.
+testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

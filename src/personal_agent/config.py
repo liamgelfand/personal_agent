@@ -82,7 +82,7 @@ class Config(BaseModel):
     repos: list[Repo] = Field(default_factory=list)
     models: Models = Field(default_factory=Models)
     max_turns: int = 60
-    # Review rounds per task. Another implement/review round only runs while blocking findings remain.
+    # Review rounds per task. Another fix/review round only runs while blocking or should_fix findings remain.
     max_review_rounds: int = Field(2, ge=1)
     port: int = 8765
     # Stop the background server after this many minutes with no app window open and no agent work

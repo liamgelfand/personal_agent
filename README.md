@@ -5,10 +5,11 @@ Built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overvi
 runs on your Claude subscription login (Pro or Max), so it costs nothing beyond your plan.
 
 - **Orchestrator** chats with you, answers questions, makes small edits, and starts tasks.
-- **Tasks** run a fixed pipeline in an isolated git worktree: implementer, then reviewer, then a
-  fix and re-review only while blocking or should-fix findings remain (`max_review_rounds`, default 2). The
-  worktree shares the main checkout's `node_modules`. Changes stay uncommitted so you review the
-  diff and commit yourself.
+- **Tasks** run a fixed pipeline in an isolated git worktree, branched from the repo's default branch
+  (origin's, after a fetch): implementer, then reviewer, then a fix and re-review only while blocking or
+  should-fix findings remain (`max_review_rounds`, default 2). The worktree shares the main checkout's
+  `node_modules`. A task that passes review is committed, pushed to its own branch and opened as a PR;
+  nothing is ever merged for you.
 - **Reviewer** checks any uncommitted changes on request and pins its findings to diff lines.
 - **Researcher** answers questions from the web and library docs.
 

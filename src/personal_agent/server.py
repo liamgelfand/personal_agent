@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import gitops, launcher, lifecycle, remote, terminal
+from . import gitops, launcher, lifecycle, procs, remote, terminal
 from .admin import Admin, AdminError
 from .bus import Bus
 from .chat import ChatManager
@@ -37,6 +37,7 @@ from .workspace import (
 # The Vite dev server proxies to us from another port on this machine.
 DEV_ORIGINS = {"http://127.0.0.1:5173", "http://localhost:5173"}
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+AUTH_STATUS_TIMEOUT_S = 15
 # Reachable without logging in when remote access is on: the login page and the home-screen app files.
 PUBLIC_PATHS = {"/login", "/api/login", "/manifest.webmanifest", "/icon.svg", "/apple-touch-icon.png",
                 "/icon-192.png", "/icon-512.png"}
@@ -237,14 +238,14 @@ async def auth_status() -> dict:
     claude = shutil.which("claude")
     if not claude:
         return {**status, "error": "claude CLI not found on PATH"}
-    proc = await asyncio.create_subprocess_exec(
-        claude, "auth", "status", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-    )
-    out, _ = await proc.communicate()
     try:
-        info = json.loads(out)
+        result = await procs.run(claude, "auth", "status", timeout=AUTH_STATUS_TIMEOUT_S)
+    except procs.CommandTimeout as exc:
+        return {**status, "error": str(exc)}
+    try:
+        info = json.loads(result.stdout)
     except ValueError:
-        return {**status, "error": out.decode(errors="replace").strip()[:200]}
+        return {**status, "error": result.out.strip()[:200]}
     keep = ("loggedIn", "authMethod", "subscriptionType", "email", "orgName")
     return {**status, **{k: info.get(k) for k in keep},
             "api_key_in_env": any(os.environ.get(v) for v in API_CREDENTIAL_VARS)}

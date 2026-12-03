@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from . import procs
+
 
 class GitError(RuntimeError):
     pass
@@ -18,24 +20,19 @@ class GitError(RuntimeError):
 
 # For commands that talk to a remote in the background: fail instead of asking for credentials.
 NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+FETCH_TIMEOUT_S = 30
+PUSH_TIMEOUT_S = 120
 
 
 async def git(root: Path, *args: str, check: bool = True, env: dict[str, str] | None = None,
               timeout: float | None = None) -> str:
-    proc = await asyncio.create_subprocess_exec(
-        "git", "-C", str(root), *args,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        env={**os.environ, **env} if env else None,
-    )
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise GitError(f"git {' '.join(args)} timed out") from None
-    if check and proc.returncode != 0:
-        raise GitError(err.decode(errors="replace").strip() or f"git {' '.join(args)} failed")
-    return out.decode(errors="replace")
+        result = await procs.run("git", "-C", str(root), *args, env=env, timeout=timeout)
+    except procs.CommandTimeout as exc:
+        raise GitError(str(exc)) from None
+    if check and result.returncode != 0:
+        raise GitError(result.err.strip() or f"git {' '.join(args)} failed")
+    return result.out
 
 
 async def is_repo(root: Path) -> bool:
@@ -209,9 +206,27 @@ def compare_url(owner: str, repo: str, base: str, branch: str, title: str) -> st
     )
 
 
-async def add_worktree(repo: Path, path: Path, branch: str) -> None:
+async def task_base(repo: Path) -> str:
+    """The ref a new task branches from: the branch its PR will target, as fresh as we can get it.
+
+    origin's default branch after a fetch, so the PR holds only the task's own commits even when
+    another branch is checked out; failing that (no origin, offline), the local default branch;
+    failing that, whatever is checked out.
+    """
+    base = await default_branch(repo)
+    if await remote_url(repo):
+        await git(repo, "fetch", "--quiet", "origin", base, check=False, env=NO_PROMPT, timeout=FETCH_TIMEOUT_S)
+        if await _exists(repo, f"refs/remotes/origin/{base}"):
+            return f"origin/{base}"
+    if await _exists(repo, f"refs/heads/{base}"):
+        return base
+    return "HEAD"
+
+
+async def add_worktree(repo: Path, path: Path, branch: str, start: str = "HEAD") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    await git(repo, "worktree", "add", "-b", branch, str(path), "HEAD")
+    # --no-track: a branch started from origin/main must not push to (or pull from) main.
+    await git(repo, "worktree", "add", "--no-track", "-b", branch, str(path), start)
 
 
 def is_link(path: Path) -> bool:

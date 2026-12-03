@@ -19,7 +19,7 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions
 
-from . import bootstrap, gitops
+from . import bootstrap, gitops, procs
 from .agents import NO_ATTRIBUTION, load_agent
 from .bus import Bus
 from .config import WORKTREES_DIR, Access, Config
@@ -33,8 +33,11 @@ IMPLEMENTER_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "Bash
 ACTIVE = {"queued", "implementing", "reviewing", "fixing"}
 PHASES = {"implementing", "reviewing", "fixing"}
 MAX_RESUME_ATTEMPTS = 3
+GH_TIMEOUT_S = 60
+# The server has no terminal to answer a prompt in, so one would only hang until the timeout.
+GH_ENV = {"GH_PROMPT_DISABLED": "1", **gitops.NO_PROMPT}
 FIX_PROMPT = (
-    "The reviewer found blocking issues. Fix them (and the should_fix issues, if quick), then re-verify: "
+    "The reviewer found issues to fix. Fix every blocking and should_fix finding below, then re-verify: "
     "the relevant tests and the type check, not a full frontend build.\n\n"
 )
 RESUME_PROMPT = (
@@ -60,15 +63,12 @@ SECRET_FILES = (
 async def _gh(cwd: Path, *args: str) -> str:
     """Run the GitHub CLI. It authenticates from its own login or a GH_TOKEN/GITHUB_TOKEN env var."""
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "gh", *args, cwd=cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
+        result = await procs.run("gh", *args, cwd=cwd, env=GH_ENV, timeout=GH_TIMEOUT_S)
     except FileNotFoundError:
         raise RuntimeError("gh is not installed") from None
-    out, err = await proc.communicate()
-    if proc.returncode != 0:
-        raise RuntimeError(err.decode(errors="replace").strip() or f"gh {args[0]} failed")
-    return out.decode(errors="replace").strip()
+    if result.returncode != 0:
+        raise RuntimeError(result.err.strip() or f"gh {args[0]} failed")
+    return result.out.strip()
 
 
 async def _gh_pr(cwd: Path, base: str, branch: str, title: str, body: str, draft: bool = False) -> str:
@@ -177,11 +177,17 @@ class TaskManager:
         task_id = uuid.uuid4().hex[:8]
         branch = f"agent/{_slug(title)}-{task_id}"
         worktree = WORKTREES_DIR / repo.name / task_id
-        await gitops.add_worktree(repo.path, worktree, branch)
-        task = self.store.create_task(
-            id=task_id, conversation_id=conversation_id, repo=repo.name, title=title, spec=spec,
-            branch=branch, base_sha=await gitops.head_sha(repo.path), worktree=str(worktree),
-        )
+        start = await gitops.task_base(repo.path)
+        await gitops.add_worktree(repo.path, worktree, branch, start)
+        try:
+            task = self.store.create_task(
+                id=task_id, conversation_id=conversation_id, repo=repo.name, title=title, spec=spec,
+                branch=branch, base_sha=await gitops.head_sha(worktree), worktree=str(worktree),
+            )
+        except BaseException:
+            await gitops.remove_worktree(repo.path, worktree, branch)  # without a task row nothing else would
+            raise
+        await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": f"Branched {branch} from {start}"})
         await self.bus.publish({"type": "task_updated", "task": task})
         self.running[task_id] = asyncio.create_task(self._pipeline(task_id))
         return task
@@ -300,7 +306,8 @@ class TaskManager:
             if await gitops.head_sha(worktree) == task["base_sha"]:
                 raise RuntimeError("the task made no changes, so there is nothing to push")
             # An explicit refspec, so the push can only ever update the task's own branch.
-            await gitops.git(worktree, "push", "-u", "origin", f"refs/heads/{branch}:refs/heads/{branch}")
+            await gitops.git(worktree, "push", "-u", "origin", f"refs/heads/{branch}:refs/heads/{branch}",
+                             env=gitops.NO_PROMPT, timeout=gitops.PUSH_TIMEOUT_S)
         except Exception as exc:
             return await self._finish_failed(task_id, f"Could not push the branch: {exc}")
         review = self.store.review(f"{task['repo']}@{task_id}")
