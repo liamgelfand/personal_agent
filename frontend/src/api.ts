@@ -30,7 +30,15 @@ function wsQuery(ws: WorkspaceRef, extra: Record<string, string> = {}) {
   return params.toString()
 }
 
-export type FileContent = { path: string; binary: boolean; too_large: boolean; size: number; content: string }
+// version identifies the contents read; saving with it fails with 409 if the file changed on disk since.
+export type FileContent = {
+  path: string
+  binary: boolean
+  too_large: boolean
+  size: number
+  content: string
+  version: string | null
+}
 
 export const api = {
   repos: () => request<Repo[]>('GET', '/api/repos'),
@@ -57,8 +65,9 @@ export const api = {
   tree: (ws: WorkspaceRef) =>
     request<{ root: string; access: string; files: string[]; dirs: string[] }>('GET', `/api/fs/tree?${wsQuery(ws)}`),
   file: (ws: WorkspaceRef, path: string) => request<FileContent>('GET', `/api/fs/file?${wsQuery(ws, { path })}`),
-  saveFile: (ws: WorkspaceRef, path: string, content: string) =>
-    request('PUT', `/api/fs/file?${wsQuery(ws, { path })}`, { content }),
+  // version: what the editor read, so a conflicting change on disk is refused (null overwrites it).
+  saveFile: (ws: WorkspaceRef, path: string, content: string, version: string | null) =>
+    request<{ version: string }>('PUT', `/api/fs/file?${wsQuery(ws, { path })}`, { content, version }),
   createEntry: (ws: WorkspaceRef, path: string, dir: boolean) =>
     request('POST', `/api/fs/entry?${wsQuery(ws)}`, { path, dir }),
   renameEntry: (ws: WorkspaceRef, path: string, newPath: string) =>

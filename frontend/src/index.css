@@ -490,6 +490,9 @@ a.btn { text-decoration: none; }
 .checkpoint-files { flex-basis: 100%; display: flex; flex-direction: column; gap: 2px; padding: 4px 0 2px 16px; }
 
 /* update banner */
+/* Floats over the top of the editor, so Monaco keeps its full height. */
+.editor-notice { position: absolute; top: 0; left: 0; right: 0; z-index: 5; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 12.5px; color: var(--text-2); }
+.editor-notice svg { color: var(--warn); flex-shrink: 0; }
 .admin-bar { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 12.5px; color: var(--text-2); flex-shrink: 0; }
 
 /* popover (phone access) */

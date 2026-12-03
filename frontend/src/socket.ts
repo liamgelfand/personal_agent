@@ -1,6 +1,6 @@
 // One WebSocket for all live events (see src/personal_agent/server.py). Reconnects on drop.
 import { notify } from './notify'
-import { useApp } from './store'
+import { hasUnsavedEdits, useApp } from './store'
 import type { AdminState, AgentEvent, Approval, Conversation, Review, Task } from './types'
 
 type ServerEvent = { type: string; [key: string]: unknown }
@@ -90,11 +90,15 @@ function handle(e: ServerEvent) {
       return
     }
     case 'hello': {
-      // A new boot id after a reconnect means the server restarted, possibly with new code.
+      // A new boot id after a reconnect means the server restarted, possibly with new code. Reload into
+      // it, unless that would throw away unsaved edits: then ask (AdminBar) and carry on with this page.
       const admin = e as unknown as AdminState
       if (s.admin && s.admin.boot_id !== admin.boot_id) {
-        location.reload()
-        return
+        if (!hasUnsavedEdits(s)) {
+          location.reload()
+          return
+        }
+        set({ appUpdated: true })
       }
       // Events may have been missed while disconnected (e.g. a phone asleep). Pending approvals are
       // re-sent right after this message, so start that list fresh and re-fetch everything else.

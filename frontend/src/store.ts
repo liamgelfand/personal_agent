@@ -133,6 +133,8 @@ type State = {
   admin: AdminState | null
   adminLog: string[]
   restarting: boolean
+  // The server restarted with new code while files had unsaved edits, so the page did not reload itself.
+  appUpdated: boolean
   undone: Record<string, boolean>
 
   terminals: TerminalRef[]
@@ -193,6 +195,7 @@ export const useApp = create<State>((set, get) => ({
   admin: null,
   adminLog: [],
   restarting: false,
+  appUpdated: false,
   undone: {},
 
   terminals: [],
@@ -403,6 +406,10 @@ useApp.subscribe((s, prev) => {
     localStorage.setItem(DISMISSED_TASKS_KEY, JSON.stringify(s.dismissedTasks))
   }
 })
+
+export function hasUnsavedEdits(s: Pick<State, 'dirtyTabs'>) {
+  return Object.values(s.dirtyTabs).some(Boolean)
+}
 
 export const tabId = {
   file: (ws: WorkspaceRef, path: string) => `file:${wsKey(ws)}:${path}`,

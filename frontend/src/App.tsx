@@ -14,7 +14,7 @@ import { ACTIVE_STATUSES, TasksPanel, useTaskNotices } from './components/TasksP
 import { TerminalPanel } from './components/TerminalPanel'
 import { TopBar } from './components/TopBar'
 import { connect } from './socket'
-import { useApp } from './store'
+import { hasUnsavedEdits, useApp } from './store'
 import type { MobileView, SideTab } from './types'
 
 const SIDE_TABS: { id: SideTab; label: string }[] = [
@@ -60,6 +60,17 @@ function useShortcuts() {
     window.addEventListener('keydown', onKey, true) // capture, so it works while Monaco has focus
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
+}
+
+// Closing or reloading the page with unsaved edits asks first.
+function useUnsavedEditsGuard() {
+  const unsaved = useApp(hasUnsavedEdits)
+  useEffect(() => {
+    if (!unsaved) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => e.preventDefault()
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [unsaved])
 }
 
 function Sidebar({ tabs }: { tabs: SideTab[] }) {
@@ -168,6 +179,7 @@ export default function App() {
   const toast = useApp((s) => s.toast)
   const isMobile = useApp((s) => s.isMobile)
   useShortcuts()
+  useUnsavedEditsGuard()
 
   useEffect(() => {
     useApp.getState().init().catch(useApp.getState().showError)

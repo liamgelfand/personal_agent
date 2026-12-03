@@ -31,7 +31,7 @@ from .tasks import TaskManager
 from .terminal import Terminals, TerminalError
 from .watcher import watch
 from .workspace import (
-    WorkspaceError, create_entry, delete_entry, get_workspace, list_entries, read_file, rename_entry, search, write_file,
+    FileConflict, WorkspaceError, create_entry, delete_entry, get_workspace, list_entries, read_file, rename_entry, search, write_file,
 )
 
 # The Vite dev server proxies to us from another port on this machine.
@@ -152,6 +152,11 @@ async def guard_requests(request: Request, call_next):
 @app.exception_handler(WorkspaceError)
 async def workspace_error(request: Request, exc: WorkspaceError):
     return JSONResponse({"detail": str(exc)}, status_code=400)
+
+
+@app.exception_handler(FileConflict)
+async def file_conflict(request: Request, exc: FileConflict):
+    return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
 @app.exception_handler(gitops.GitError)
@@ -459,6 +464,7 @@ async def discard_task(task_id: str) -> dict:
 
 class FileWrite(BaseModel):
     content: str
+    version: str | None = None  # the version the editor read; None overwrites unconditionally
 
 
 class EntryCreate(BaseModel):
@@ -485,8 +491,8 @@ def get_file(repo: str, path: str, task: str | None = None) -> dict:
 
 @app.put("/api/fs/file")
 def put_file(repo: str, path: str, body: FileWrite, task: str | None = None) -> dict:
-    write_file(get_workspace(config, store, repo, task), path, body.content)
-    return {"ok": True}
+    version = write_file(get_workspace(config, store, repo, task), path, body.content, body.version)
+    return {"ok": True, "version": version}
 
 
 async def _fs_changed(repo: str, task: str | None) -> None:

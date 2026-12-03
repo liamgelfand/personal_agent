@@ -1,9 +1,9 @@
 import Editor, { DiffEditor } from '@monaco-editor/react'
-import { ChevronDown, ChevronRight, Columns2, GitBranch, LoaderCircle, Rows2, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, CircleAlert, Columns2, GitBranch, LoaderCircle, Rows2, X } from 'lucide-react'
 import type { editor } from 'monaco-editor'
 import * as monaco from 'monaco-editor'
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import type { FileContent } from '../api'
 import { EDITOR_FONT, monacoTheme } from '../monaco'
 import { useApp } from '../store'
@@ -114,8 +114,11 @@ function FileEditor({ tab }: { tab: Extract<Tab, { kind: 'file' }> }) {
   const showError = useApp((s) => s.showError)
   const [file, setFile] = useState<FileContent | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The file on disk differs from the version these unsaved edits started from (usually an agent edited it).
+  const [changedOnDisk, setChangedOnDisk] = useState(false)
   const saved = useRef('')
   const current = useRef('')
+  const diskVersion = useRef<string | null>(null)
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
 
   const reveal = (ed: editor.IStandaloneCodeEditor | null, line?: number) => {
@@ -128,25 +131,42 @@ function FileEditor({ tab }: { tab: Extract<Tab, { kind: 'file' }> }) {
   // Search results reopen the same tab with a new line; jump to it.
   useEffect(() => reveal(editorRef.current, tab.line), [tab.line])
 
-  useEffect(() => {
-    if (isDirty) return // don't clobber unsaved edits when the agent touches the file
+  function load() {
     api.file(tab.ws, tab.path).then(
       (f) => {
         saved.current = current.current = f.content
+        diskVersion.current = f.version
         setFile(f)
         setError(null)
+        setChangedOnDisk(false)
+        setDirty(tab.id, false)
       },
       (e) => setError(e.message),
     )
+  }
+
+  // Something in the workspace changed. Reload this file, but never over unsaved edits: then only
+  // check whether it was this file that changed, and say so.
+  useEffect(() => {
+    if (!isDirty) return load()
+    api.file(tab.ws, tab.path).then((f) => setChangedOnDisk(f.version !== diskVersion.current), () => {})
   }, [key, tab.path, version]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function save() {
+  async function save(overwrite = false) {
     try {
-      await api.saveFile(tab.ws, tab.path, current.current)
-      saved.current = current.current
-      setDirty(tab.id, false)
+      const text = current.current
+      const result = await api.saveFile(tab.ws, tab.path, text, overwrite ? null : diskVersion.current)
+      diskVersion.current = result.version
+      saved.current = text
+      setChangedOnDisk(false)
+      setDirty(tab.id, current.current !== text) // typing during the save leaves it dirty
     } catch (e) {
-      showError(e)
+      const conflict = e instanceof ApiError && e.status === 409
+      if (!conflict) return showError(e)
+      setChangedOnDisk(true)
+      const message = `${tab.path} changed on disk since you opened it, probably by an agent.\n\n`
+        + 'OK overwrites it with your version. Cancel keeps your edits unsaved, so you can compare first.'
+      if (confirm(message)) await save(true)
     }
   }
   const saveRef = useRef(save)
@@ -159,6 +179,17 @@ function FileEditor({ tab }: { tab: Extract<Tab, { kind: 'file' }> }) {
 
   return (
     <div className="editor-wrap">
+      {changedOnDisk && isDirty && (
+        <div className="editor-notice" role="status">
+          <CircleAlert size={13} />
+          <span className="ellipsis">This file changed on disk while you were editing it.</span>
+          <div className="spacer" />
+          <button className="btn sm" onClick={() => confirm('Discard your unsaved edits and load the file from disk?') && load()}>
+            Load from disk
+          </button>
+          <button className="btn sm" onClick={() => void save(true)}>Overwrite with mine</button>
+        </div>
+      )}
       <Editor
         path={`${key}/${tab.path}`}
         value={file.content}
@@ -171,7 +202,7 @@ function FileEditor({ tab }: { tab: Extract<Tab, { kind: 'file' }> }) {
         }}
         onMount={(ed) => {
           editorRef.current = ed
-          ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => saveRef.current())
+          ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => void saveRef.current())
           reveal(ed, tab.line)
         }}
       />

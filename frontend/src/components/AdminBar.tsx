@@ -10,6 +10,7 @@ export function AdminBar() {
   const restarting = useApp((s) => s.restarting)
   const log = useApp((s) => s.adminLog)
   const showError = useApp((s) => s.showError)
+  const appUpdated = useApp((s) => s.appUpdated)
   const [built, setBuilt] = useState(false)
   const wasBuilding = useRef(false)
   const applying = useRef(false)
@@ -31,6 +32,16 @@ export function AdminBar() {
   }, [admin])
 
   if (!admin) return null
+  if (appUpdated) {
+    return (
+      <div className="admin-bar" role="status">
+        <RotateCw size={13} />
+        <span className="ellipsis">The app was updated. Save your open files, then reload to use the new version.</span>
+        <div className="spacer" />
+        <button className="btn sm primary" onClick={() => location.reload()}>Reload page</button>
+      </div>
+    )
+  }
   const { server, ui } = admin.pending
   if (!server && !ui && !admin.building && !restarting && !built) return null
 
