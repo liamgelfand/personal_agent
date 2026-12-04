@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import os
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+from .cron import Cron
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # PERSONAL_AGENT_CONFIG points at another config file (the tests use it when config.yaml is absent).
@@ -16,9 +18,10 @@ CONFIG_PATH = Path(os.environ.get("PERSONAL_AGENT_CONFIG") or PROJECT_ROOT / "co
 DATA_DIR = PROJECT_ROOT / "data"
 SCRATCH_DIR = DATA_DIR / "scratch"  # working directory for conversations with no repo
 WORKTREES_DIR = DATA_DIR / "worktrees"  # one git worktree per agent task
+LOGS_DIR = DATA_DIR / "logs"
 
 
-class Access(str, Enum):
+class Access(StrEnum):
     # Internal: Chat mode views every root as READ. Configured repos are always WRITE.
     READ = "read"  # agents may read and run commands, never edit files
     WRITE = "write"  # agents may edit files in the repo
@@ -74,6 +77,46 @@ class TerminalSettings(BaseModel):
     allow_remote: bool = False
 
 
+class AgentSettings(BaseModel):
+    # Also load your user-level Claude Code settings (~/.claude: CLAUDE.md, skills, settings.json) into
+    # every agent, not just each project's. Off by default: your personal hooks and permission rules
+    # would then apply to the agents too.
+    user_settings: bool = False
+    # MCP servers chats in Agent mode can use, in Claude Code's mcpServers format, e.g.
+    # {"github": {"type": "http", "url": "https://api.githubcopilot.com/mcp/"}} or
+    # {"db": {"command": "uvx", "args": ["some-mcp-server"]}}. Each server's tools ask for approval
+    # (Always allow works per server). Chat mode and task agents don't get them.
+    mcp_servers: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def _reserved(cls, value: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        if "workspace" in value:
+            raise ValueError("the MCP server name 'workspace' is taken by the app's own tools")
+        return value
+
+    @property
+    def setting_sources(self) -> list[str]:
+        return ["user", "project"] if self.user_settings else ["project"]
+
+
+class Schedule(BaseModel):
+    """A task started on a schedule, e.g. a weekly dependency update."""
+
+    name: str
+    cron: str  # minute hour day-of-month month day-of-week, local time (see cron.py)
+    repo: str
+    spec: str  # what the task should do, as you would ask for it in a chat
+    title: str | None = None  # defaults to the name
+    attempts: int = Field(1, ge=1, le=3)
+
+    @field_validator("cron")
+    @classmethod
+    def _valid_cron(cls, value: str) -> str:
+        Cron.parse(value)
+        return value
+
+
 class Config(BaseModel):
     # A folder holding your projects. Every non-hidden folder directly inside it becomes a repo
     # (named after the folder), and chats run there with access to all of them.
@@ -82,8 +125,12 @@ class Config(BaseModel):
     repos: list[Repo] = Field(default_factory=list)
     models: Models = Field(default_factory=Models)
     max_turns: int = 60
-    # Review rounds per task. Another implement/review round only runs while blocking findings remain.
+    # Review rounds per task. Another fix/review round only runs while blocking or should_fix findings remain.
     max_review_rounds: int = Field(2, ge=1)
+    # Task pipelines working at once; more wait as "queued" (each runs Claude sessions on your plan).
+    max_parallel_tasks: int = Field(2, ge=1)
+    # How often to check task PRs on GitHub (merged? CI? reviews?). 0 turns it off.
+    pr_sync_minutes: float = Field(5, ge=0)
     port: int = 8765
     # Stop the background server after this many minutes with no app window open and no agent work
     # running; opening the app starts it again. 0 keeps it running. Ignored while remote access is on.
@@ -93,11 +140,15 @@ class Config(BaseModel):
     remote: Remote = Field(default_factory=Remote)
     notifications: Notifications = Field(default_factory=Notifications)
     terminal: TerminalSettings = Field(default_factory=TerminalSettings)
+    agents: AgentSettings = Field(default_factory=AgentSettings)
+    schedules: list[Schedule] = Field(default_factory=list)
+    # true: everything that would ask for approval runs without prompting (commits, pushes, PRs, installs,
+    # edits to this app's code). Some things always ask: merging a PR, editing config.yaml/.env/guards.py,
+    # and discarding uncommitted work outside a task worktree. Hard blocks (force push, push to main,
+    # reset --hard) still apply. Short of this, "Always allow" on an approval skips asking for one kind.
+    auto_approve: bool = False
     # "subscription": always use your claude.ai plan login (API keys in the environment are ignored).
     # "api": allow ANTHROPIC_API_KEY to be used, billed to your Claude Platform account.
-    # true: commits, pushes, PRs, installs and edits to config/guards run without prompting. Merging a PR
-    # always asks, and hard blocks (force push, push to main, reset --hard) still apply.
-    auto_approve: bool = False
     billing: Literal["subscription", "api"] = "subscription"
 
     @field_validator("workspace")
@@ -122,6 +173,18 @@ class Config(BaseModel):
                 if child.name not in names:
                     self.repos.append(Repo(name=child.name, path=child))
                     names.add(child.name)
+        return self
+
+    @model_validator(mode="after")
+    def _check_schedules(self) -> Config:
+        names = {r.name for r in self.repos}
+        seen: set[str] = set()
+        for schedule in self.schedules:
+            if schedule.repo not in names:
+                raise ValueError(f"schedule {schedule.name!r}: unknown repo {schedule.repo!r}")
+            if schedule.name in seen:
+                raise ValueError(f"two schedules are named {schedule.name!r}")
+            seen.add(schedule.name)
         return self
 
     def repo(self, name: str) -> Repo:

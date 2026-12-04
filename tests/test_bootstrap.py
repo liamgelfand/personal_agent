@@ -111,7 +111,8 @@ async def test_install_command_swaps_the_link_for_a_real_folder(repo, tmp_path):
     assert await hook({"tool_name": "Bash", "tool_input": {"command": "npm run typecheck"}}, "1", None) == {}
     assert gitops.is_link(wt / "frontend" / "node_modules") and seen == []
 
-    assert await hook({"tool_name": "Bash", "tool_input": {"command": "cd frontend && npm install zod"}}, "2", None) == {}
+    install = {"tool_name": "Bash", "tool_input": {"command": "cd frontend && npm install zod"}}
+    assert await hook(install, "2", None) == {}
     assert not (wt / "frontend" / "node_modules").exists()
     assert seen == [(["frontend/node_modules"], "cd frontend && npm install zod")]
     assert (repo / "frontend" / "node_modules" / "lib" / "index.js").read_text() == "x\n"
@@ -181,7 +182,10 @@ def test_environment_section_lists_links_and_detected_commands(repo, tmp_path):
 def test_config_path_env_override(tmp_path):
     config = tmp_path / "other.yaml"
     config.write_text("repos: []\nport: 9123\nmax_review_rounds: 4\n")
-    code = "from personal_agent.config import CONFIG_PATH, load_config; c = load_config(); print(CONFIG_PATH, c.port, c.max_review_rounds)"
+    code = (
+        "from personal_agent.config import CONFIG_PATH, load_config; c = load_config(); "
+        "print(CONFIG_PATH, c.port, c.max_review_rounds)"
+    )
     env = {**os.environ, "PERSONAL_AGENT_CONFIG": str(config), "PYTHONPATH": str(Path(__file__).parents[1] / "src")}
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout
     assert out.split() == [str(config), "9123", "4"]

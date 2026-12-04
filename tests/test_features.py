@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from personal_agent import gitops
+from personal_agent import github, gitops
 from personal_agent.admin import classify
 from personal_agent.chat import attach_mentions, touched_projects
 from personal_agent.checkpoints import Checkpoint, CheckpointError, Checkpoints
@@ -201,7 +201,7 @@ def finishing(tmp_path, repo, monkeypatch):
             raise reply
         return reply
 
-    monkeypatch.setattr(tasks_mod, "_gh", fake_gh)
+    monkeypatch.setattr(github, "gh", fake_gh)
     store = Store(tmp_path / "t.db")
     manager = tasks_mod.TaskManager(Config(repos=[Repo(name="r", path=repo, access=Access.WRITE)]), store, Bus())
 
@@ -228,7 +228,8 @@ async def test_finish_commits_pushes_and_opens_pr(finishing):
     f.store.save_review("r@t1", {"verdict": "approve", "summary": "Looks good", "findings": []})
 
     task = await f.manager.finish("t1")
-    assert (task["pr_url"], task["pr_state"], task["finish_error"]) == ("https://github.com/octo/demo/pull/7", "open", None)
+    expected = ("https://github.com/octo/demo/pull/7", "open", None)
+    assert (task["pr_url"], task["pr_state"], task["finish_error"]) == expected
     assert task["status"] == "ready" and f.pushed("agent/greet")
     assert (await gitops.status(wt))["files"] == []
     message = await gitops.git(wt, "log", "-1", "--format=%B")
@@ -264,11 +265,13 @@ async def test_finish_falls_back_to_compare_url_when_gh_fails(finishing):
 
 async def test_finish_does_not_open_duplicate_prs(finishing):
     f = finishing
+    # A follow-up on a task with an open PR: its changes are pushed to that PR, and no new PR is opened.
     wt = await f.add("t3", "agent/done", pr_url="https://github.com/octo/demo/pull/1", pr_state="open")
     (wt / "app.py").write_text("changed\n", newline="")
     task = await f.manager.finish("t3")
-    assert task["pr_url"] == "https://github.com/octo/demo/pull/1"
-    assert f.gh_calls == [] and not f.pushed("agent/done")
+    assert task["pr_url"] == "https://github.com/octo/demo/pull/1" and task["finish_error"] is None
+    assert f.gh_calls == [] and f.pushed("agent/done")
+    assert "Pushed the changes to the open pull request" in f.store.events(task_id="t3")[-1]["text"]
 
     # A retried task whose PR gh already knows about reuses it.
     f.gh_replies["list"] = "https://github.com/octo/demo/pull/2"
@@ -302,6 +305,18 @@ async def test_finish_refuses_secret_like_new_files(finishing):
     assert not f.pushed("agent/secret") and (await gitops.head_sha(wt)) == task["base_sha"]  # nothing committed
 
 
+async def test_finish_refuses_credentials_in_the_changes(finishing):
+    f = finishing
+    wt = await f.add("t6b", "agent/leak")
+    token = "ghp_" + "a1B2c3D4e5" * 4
+    (wt / "app.py").write_text(f"TOKEN = '{token}'\n", newline="")
+    task = await f.manager.finish("t6b")
+    assert task["pr_url"] is None and "possible credentials in app.py:1 (GitHub token)" in task["finish_error"]
+    assert token not in task["finish_error"]  # never repeat the secret itself
+    assert not f.pushed("agent/leak") and (await gitops.head_sha(wt)) == task["base_sha"]
+    assert not [x for x in (await gitops.status(wt))["files"] if x["staged"]]  # left unstaged, as it was
+
+
 async def test_finish_needs_an_origin_remote(finishing):
     f = finishing
     sh(f.repo, "git", "remote", "remove", "origin")
@@ -312,7 +327,6 @@ async def test_finish_needs_an_origin_remote(finishing):
 
 
 async def test_concurrent_finish_runs_open_one_pr(finishing, monkeypatch):
-    from personal_agent import tasks as tasks_mod
 
     f = finishing
     created = []
@@ -324,7 +338,7 @@ async def test_concurrent_finish_runs_open_one_pr(finishing, monkeypatch):
         created.append("https://github.com/octo/demo/pull/9")
         return created[-1]
 
-    monkeypatch.setattr(tasks_mod, "_gh", slow_gh)
+    monkeypatch.setattr(github, "gh", slow_gh)
     wt = await f.add("t8", "agent/twice")
     (wt / "app.py").write_text("changed\n", newline="")
     first, second = await asyncio.gather(f.manager.open_pr("t8"), f.manager.open_pr("t8"))
@@ -348,7 +362,6 @@ async def test_open_pr_with_open_findings_is_a_draft_listing_them(finishing):
 
 
 async def test_merge_and_discard_wait_for_a_running_finish(finishing, monkeypatch):
-    from personal_agent import tasks as tasks_mod
 
     f = finishing
     order = []
@@ -358,7 +371,7 @@ async def test_merge_and_discard_wait_for_a_running_finish(finishing, monkeypatc
         order.append(f"gh {args[1]}")
         return "" if args[1] == "list" else "https://github.com/octo/demo/pull/3"
 
-    monkeypatch.setattr(tasks_mod, "_gh", slow_gh)
+    monkeypatch.setattr(github, "gh", slow_gh)
     for task_id, branch in (("m", "agent/merge-me"), ("d", "agent/discard-me")):
         wt = await f.add(task_id, branch)
         (wt / "app.py").write_text("changed\n", newline="")
@@ -393,7 +406,8 @@ async def test_default_branch_detection(tmp_path, repo):
     bare = tmp_path / "remote.git"
     sh(tmp_path, "git", "init", "-q", "--bare", "-b", "develop", str(bare))
     sh(local, "git", "init", "-q", "-b", "develop")
-    sh(local, "git", "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+    sh(local, "git", "-c", "user.email=t@example.com", "-c", "user.name=t",
+       "commit", "-q", "--allow-empty", "-m", "init")
     sh(local, "git", "remote", "add", "origin", str(bare))
     sh(local, "git", "push", "-q", "-u", "origin", "develop")
     assert await gitops.default_branch(local) == "develop"
@@ -487,19 +501,20 @@ async def test_restored_checkpoints_are_reported(tmp_path, repo):
 def test_open_url_accepts_web_links_only(monkeypatch):
     from fastapi import HTTPException
 
-    from personal_agent import server
+    from personal_agent.routes import access
 
-    local, phone = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")), SimpleNamespace(client=SimpleNamespace(host="100.64.0.5"))
+    local = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={})
+    phone = SimpleNamespace(client=SimpleNamespace(host="100.64.0.5"), headers={})
     opened = []
-    monkeypatch.setattr(server.launcher, "open_in_browser", opened.append)
-    assert server.open_url(server.OpenUrl(url="https://example.com/a?b=1"), local) == {"ok": True}
-    assert server.open_url(server.OpenUrl(url="HTTP://example.com"), local)
+    monkeypatch.setattr(access.launcher, "open_in_browser", opened.append)
+    assert access.open_url(access.OpenUrl(url="https://example.com/a?b=1"), local) == {"ok": True}
+    assert access.open_url(access.OpenUrl(url="HTTP://example.com"), local)
     for url in ("javascript:alert(1)", "file:///C:/Windows/win.ini", "ms-settings:", "http:no-host", "/relative", ""):
         with pytest.raises(HTTPException) as exc:
-            server.open_url(server.OpenUrl(url=url), local)
+            access.open_url(access.OpenUrl(url=url), local)
         assert exc.value.status_code == 400, url
     with pytest.raises(HTTPException) as exc:  # a phone must not open tabs on this computer
-        server.open_url(server.OpenUrl(url="https://example.com"), phone)
+        access.open_url(access.OpenUrl(url="https://example.com"), phone)
     assert exc.value.status_code == 403
     assert opened == ["https://example.com/a?b=1", "HTTP://example.com"]
 
@@ -508,9 +523,10 @@ def test_open_url_rejects_cross_origin_posts(monkeypatch):
     from fastapi.testclient import TestClient
 
     from personal_agent import server
+    from personal_agent.routes import access
 
     opened = []
-    monkeypatch.setattr(server.launcher, "open_in_browser", opened.append)
+    monkeypatch.setattr(access.launcher, "open_in_browser", opened.append)
     client = TestClient(server.app, client=("127.0.0.1", 50000))
     host = "127.0.0.1:8000"  # an allowed host, so only the Origin decides
     response = client.post("/api/open-url", json={"url": "https://example.com"},
@@ -536,7 +552,7 @@ class FakeAgent:
         self.reject_forks: str | None = None  # "raise" or "result": how the CLI refuses a fork
         self.hang = False  # stop after the first message, until cancelled
 
-    async def __call__(self, options, prompt, store, bus, kind, ref, prompt_uuid=None):
+    async def __call__(self, options, prompt, store, bus, kind, ref, prompt_uuid=None, images=None):
         if kind == "title":
             yield {"type": "result", "result": None, "is_error": False}
             return
@@ -801,22 +817,23 @@ async def test_edit_a_stopped_message(chat, monkeypatch):
 async def test_edit_rejects_busy_conversation(chat, monkeypatch):
     from fastapi import HTTPException
 
-    from personal_agent import server
+    from personal_agent import services
+    from personal_agent.routes import conversations
 
     manager, store, agent, conv_id = chat
     await say(manager, conv_id, "first")
-    monkeypatch.setattr(server, "store", store)
-    monkeypatch.setattr(server, "chats", manager)
+    monkeypatch.setattr(services, "store", store)
+    monkeypatch.setattr(services, "chats", manager)
     manager.running[conv_id] = asyncio.get_running_loop().create_future()  # a turn in progress
     with pytest.raises(ValueError):
         manager.edit(conv_id, 0, "x")
     with pytest.raises(HTTPException) as exc:
-        await server.edit_message(conv_id, server.EditMessage(index=0, text="x"))
+        await conversations.edit_message(conv_id, conversations.EditMessage(index=0, text="x"))
     assert exc.value.status_code == 409
     manager.running.pop(conv_id)
     for index, text in ((5, "x"), (-1, "x"), (0, "  ")):
         with pytest.raises(HTTPException) as exc:
-            await server.edit_message(conv_id, server.EditMessage(index=index, text=text))
+            await conversations.edit_message(conv_id, conversations.EditMessage(index=index, text=text))
         assert exc.value.status_code == 400
     assert transcript(store, conv_id) == [("user", "first"), ("text", "reply 1")]  # nothing was removed
     assert store.conversation(conv_id)["session_id"] == "s1"
@@ -1109,7 +1126,7 @@ async def test_implementer_ending_without_a_result_is_an_error(tmp_path, monkeyp
 def test_shutdown_signal_flags_tasks_before_uvicorn_handles_it():
     import signal
 
-    from personal_agent import server
+    from personal_agent import server, services
 
     seen = []
     saved = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
@@ -1118,9 +1135,9 @@ def test_shutdown_signal_flags_tasks_before_uvicorn_handles_it():
             signal.signal(sig, lambda signum, frame: seen.append(signum))  # stands in for uvicorn's handler
         server.flag_shutdown_on_signals()
         signal.getsignal(signal.SIGINT)(signal.SIGINT, None)
-        assert server.tasks.shutting_down and seen == [signal.SIGINT]
+        assert services.tasks.shutting_down and seen == [signal.SIGINT]
     finally:
-        server.tasks.shutting_down = False
+        services.tasks.shutting_down = False
         for sig, handler in saved.items():
             signal.signal(sig, handler)
 
@@ -1129,7 +1146,8 @@ def test_shutdown_signal_flags_tasks_before_uvicorn_handles_it():
 async def test_admin_exit_ends_task_pipelines_first(monkeypatch, endpoint):
     import asyncio
 
-    from personal_agent import server
+    from personal_agent import services
+    from personal_agent.routes import admin as admin_routes
 
     order = []
 
@@ -1142,16 +1160,16 @@ async def test_admin_exit_ends_task_pipelines_first(monkeypatch, endpoint):
     async def exit_soon():
         order.append("exit scheduled")
 
-    monkeypatch.setattr(server.admin, "shutdown", exit_soon)
-    monkeypatch.setattr(server.admin, "restart", exit_soon)
+    monkeypatch.setattr(services.admin, "shutdown", exit_soon)
+    monkeypatch.setattr(services.admin, "restart", exit_soon)
     monkeypatch.setenv("PA_SUPERVISED", "1")
-    monkeypatch.setattr(server.tasks, "running", {"t": asyncio.create_task(pipeline())})
+    monkeypatch.setattr(services.tasks, "running", {"t": asyncio.create_task(pipeline())})
     try:
         await asyncio.sleep(0)
-        await getattr(server, endpoint)(force=True)
+        await getattr(admin_routes, endpoint)(force=True)
         assert order == ["pipeline ended", "exit scheduled"]
     finally:
-        server.tasks.shutting_down = False
+        services.tasks.shutting_down = False
 
 
 # workspace: every project folder, no per-chat repo
@@ -1186,6 +1204,8 @@ def test_workspace_must_exist(tmp_path):
 def test_old_conversations_are_unlinked_once(tmp_path):
     import sqlite3
 
+    from personal_agent.store import MIGRATIONS
+
     path = tmp_path / "t.db"
     store = Store(path)
     conv = store.create_conversation(None, "agent")["id"]
@@ -1198,7 +1218,7 @@ def test_old_conversations_are_unlinked_once(tmp_path):
     store.update_conversation(conv, session_id="s2")
     store.db.close()
     assert Store(path).conversation(conv)["session_id"] == "s2"  # runs once, not on every start
-    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0] == 1
+    assert sqlite3.connect(path).execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
 
 
 async def test_chats_run_in_the_workspace_with_every_project(chat, tmp_path, repo):
@@ -1217,16 +1237,20 @@ async def test_start_task_takes_the_repo_by_name(chat):
     created = []
 
     class Tasks:
-        async def create(self, repo, title, spec, conversation_id):
-            created.append(repo)
-            return {"id": "t1", "title": title, "branch": "agent/x"}
+        async def create_attempts(self, repo, title, spec, conversation_id, attempts):
+            created.append((repo, attempts))
+            return [{"id": f"t{n}", "title": title, "branch": f"agent/x{n}"} for n in range(1, attempts + 1)]
 
     manager.tasks = Tasks()
     start = next(t for t in _sdk_tools(manager, conv_id) if t.name == "start_task")
     bad = await start.handler({"repo": "nope", "title": "x", "spec": "y"})
     assert bad.get("is_error") and "Unknown repo 'nope'" in bad["content"][0]["text"] and created == []
     good = await start.handler({"repo": "r", "title": "Add x", "spec": "y"})
-    assert "Started task t1" in good["content"][0]["text"] and created == ["r"]
+    assert good["content"][0]["text"] == "Started t1 on branch agent/x1." and created == [("r", 1)]
+    several = await start.handler({"repo": "r", "title": "Add x", "spec": "y", "attempts": 2})
+    assert "t1 on branch agent/x1, t2 on branch agent/x2" in several["content"][0]["text"]
+    links = [e["task_id"] for e in store.events(conversation_id=conv_id) if e["type"] == "task_link"]
+    assert links == ["t1", "t1", "t2"]
 
 
 def _sdk_tools(manager, conv_id):
@@ -1284,10 +1308,11 @@ async def test_chat_is_retitled_when_it_starts_working_in_a_project(chat, repo):
 
 
 def test_renaming_a_chat_locks_its_title(tmp_path, monkeypatch):
-    from personal_agent import server
+    from personal_agent import services
+    from personal_agent.routes import conversations
 
     store = Store(tmp_path / "t.db")
-    monkeypatch.setattr(server, "store", store)
+    monkeypatch.setattr(services, "store", store)
     conv = store.create_conversation(None)
-    asyncio.run(server.patch_conversation(conv["id"], server.ConversationPatch(title="My name")))
+    asyncio.run(conversations.patch_conversation(conv["id"], conversations.ConversationPatch(title="My name")))
     assert store.conversation(conv["id"])["title_locked"] == 1

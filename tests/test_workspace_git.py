@@ -7,7 +7,15 @@ from personal_agent import gitops
 from personal_agent.config import Access, Repo
 from personal_agent.store import Store
 from personal_agent.workspace import (
-    Workspace, WorkspaceError, create_entry, delete_entry, list_entries, list_files, read_file, rename_entry, write_file,
+    Workspace,
+    WorkspaceError,
+    create_entry,
+    delete_entry,
+    list_entries,
+    list_files,
+    read_file,
+    rename_entry,
+    write_file,
 )
 
 
@@ -224,10 +232,10 @@ def test_entries_respect_read_only_access(repo):
 def test_fs_entry_endpoints(repo, monkeypatch):
     from fastapi.testclient import TestClient
 
-    from personal_agent import server
+    from personal_agent import server, services
     from personal_agent.config import Config
 
-    monkeypatch.setattr(server, "config", Config(repos=[
+    monkeypatch.setattr(services, "config", Config(repos=[
         Repo(name="r", path=repo.resolve(), access=Access.WRITE),
         Repo(name="ro", path=repo.resolve(), access=Access.READ),
     ]))
@@ -236,13 +244,14 @@ def test_fs_entry_endpoints(repo, monkeypatch):
     async def publish(event):
         published.append(event)
 
-    monkeypatch.setattr(server.bus, "publish", publish)
+    monkeypatch.setattr(services.bus, "publish", publish)
     client = TestClient(server.app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
 
     assert client.post("/api/fs/entry?repo=r", json={"path": "pkg", "dir": True}).status_code == 200
     assert client.post("/api/fs/entry?repo=r", json={"path": "pkg/mod.py"}).status_code == 200
     assert (repo / "pkg" / "mod.py").is_file()
-    assert client.post("/api/fs/rename?repo=r", json={"path": "pkg/mod.py", "new_path": "pkg/main.py"}).status_code == 200
+    rename = {"path": "pkg/mod.py", "new_path": "pkg/main.py"}
+    assert client.post("/api/fs/rename?repo=r", json=rename).status_code == 200
     assert (repo / "pkg" / "main.py").is_file()
     assert published[-1] == {"type": "fs_changed", "repo": "r", "task": None}
 

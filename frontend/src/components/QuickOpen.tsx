@@ -50,9 +50,13 @@ export function QuickOpen() {
             }}
             onKeyDown={(e) => {
               if (e.key === 'Escape') close()
-              else if (e.key === 'ArrowDown') (e.preventDefault(), setIndex((i) => Math.min(i + 1, results.length - 1)))
-              else if (e.key === 'ArrowUp') (e.preventDefault(), setIndex((i) => Math.max(i - 1, 0)))
-              else if (e.key === 'Enter') choose(results[index])
+              else if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setIndex((i) => Math.min(i + 1, results.length - 1))
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setIndex((i) => Math.max(i - 1, 0))
+              } else if (e.key === 'Enter') choose(results[index])
             }}
           />
         </div>

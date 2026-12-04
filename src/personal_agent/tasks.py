@@ -19,11 +19,11 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions
 
-from . import bootstrap, gitops
+from . import bootstrap, github, gitops, judge, secretscan
 from .agents import NO_ATTRIBUTION, load_agent
 from .bus import Bus
 from .config import WORKTREES_DIR, Access, Config
-from .guards import approval_detail, guard_hook
+from .guards import ApprovalPolicy, guard_hook
 from .review import has_open_findings, review_workspace
 from .runner import run_agent
 from .store import Store
@@ -32,14 +32,20 @@ from .workspace import get_workspace
 IMPLEMENTER_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "Bash", "TodoWrite"]
 ACTIVE = {"queued", "implementing", "reviewing", "fixing"}
 PHASES = {"implementing", "reviewing", "fixing"}
+SETTLED = {"ready", "failed", "stopped"}  # finished, with the worktree kept for the user
+MAX_ATTEMPTS = 3  # best-of-N: independent attempts at one task
 MAX_RESUME_ATTEMPTS = 3
 FIX_PROMPT = (
-    "The reviewer found blocking issues. Fix them (and the should_fix issues, if quick), then re-verify: "
+    "The reviewer found issues to fix. Fix every blocking and should_fix finding below, then re-verify: "
     "the relevant tests and the type check, not a full frontend build.\n\n"
 )
 RESUME_PROMPT = (
     "The server restarted while you were working. Continue where you left off; check `git status` "
     "and the files first, since your last tool call may not have completed."
+)
+FOLLOW_UP_PROMPT = (
+    "The user reviewed your work on this task and asks for more. Make this change in the same worktree, "
+    "then re-verify:\n\n"
 )
 RESTART_NOTE = (
     "\n\nThe server restarted during an earlier attempt at this, and that session could not be "
@@ -55,29 +61,6 @@ SECRET_FILES = (
     ".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore", "*.jks", "*.kdbx", "id_rsa*", "id_dsa*",
     "id_ecdsa*", "id_ed25519*", ".netrc", ".npmrc", ".pypirc", "credentials*", "*secret*", "*.tfstate",
 )
-
-
-async def _gh(cwd: Path, *args: str) -> str:
-    """Run the GitHub CLI. It authenticates from its own login or a GH_TOKEN/GITHUB_TOKEN env var."""
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "gh", *args, cwd=cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-    except FileNotFoundError:
-        raise RuntimeError("gh is not installed") from None
-    out, err = await proc.communicate()
-    if proc.returncode != 0:
-        raise RuntimeError(err.decode(errors="replace").strip() or f"gh {args[0]} failed")
-    return out.decode(errors="replace").strip()
-
-
-async def _gh_pr(cwd: Path, base: str, branch: str, title: str, body: str, draft: bool = False) -> str:
-    """URL of the open PR for `branch`, creating it against `base` if there is none."""
-    if existing := await _gh(cwd, "pr", "list", "--head", branch, "--json", "url", "--jq", ".[0].url"):
-        return existing
-    args = ["pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body]
-    out = await _gh(cwd, *args, *(["--draft"] if draft else []))
-    return out.splitlines()[-1]
 
 
 def _secret_like(path: str) -> bool:
@@ -104,6 +87,11 @@ def _duration(seconds: float, short: bool = False) -> str:
     return f"{round(seconds / 60)}m" if short else f"{minutes}m {secs}s"
 
 
+def _group_key(group_id: str) -> str:
+    """Where a group's verdict is kept (in the reviews table: it is the judge's review of the attempts)."""
+    return f"group:{group_id}"
+
+
 class ResumeFailed(RuntimeError):
     """A resumed implementer session failed before doing any work (e.g. its session file is gone)."""
 
@@ -112,10 +100,15 @@ class TaskManager:
     def __init__(self, config: Config, store: Store, bus: Bus):
         self.config, self.store, self.bus = config, store, bus
         self.running: dict[str, asyncio.Task] = {}
+        # At most max_parallel_tasks pipelines work at once; the others wait as "queued".
+        self.slots = asyncio.Semaphore(config.max_parallel_tasks)
         self.discarding: set[str] = set()
         self.stopping: set[str] = set()
         # One finish step per task at a time, e.g. the pipeline's and an "Open PR" click.
         self.finish_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        # Best-of-N: one judgement per group of attempts, and the judge runs still going.
+        self.group_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self.judging: set[asyncio.Task] = set()
         # Set when the server begins shutting down. Agent runs then fail or end early (on a console
         # Ctrl+C the Claude children get the signal too); those endings must not become a final status.
         self.shutting_down = False
@@ -127,7 +120,7 @@ class TaskManager:
         kill: about 15s at worst), so wait for that rather than leave a process editing the worktree.
         """
         self.shutting_down = True
-        jobs = set(self.running.values())
+        jobs = set(self.running.values()) | self.judging
         for job in jobs:
             job.cancel()
         if jobs:
@@ -138,10 +131,15 @@ class TaskManager:
 
         Implementing and fixing continue the implementer's Claude session; reviewing reruns the
         current review round. Each task gets MAX_RESUME_ATTEMPTS restarts, so a task that keeps
-        crashing the server ends as failed instead of looping.
+        crashing the server ends as failed instead of looping. Finished tasks whose worktree was
+        removed outside the app are retired (marked discarded).
         """
         for task in self.store.tasks():
             if task["status"] not in ACTIVE:
+                if task["status"] in SETTLED and not Path(task["worktree"]).is_dir():
+                    # Removed outside the app (e.g. its PR was merged and the folder cleaned up): there is
+                    # nothing left to open, merge or discard, so stop listing it.
+                    self.store.update_task(task["id"], status="discarded", error="the worktree no longer exists")
                 continue
             if not Path(task["worktree"]).is_dir():
                 self.store.update_task(task["id"], status="stopped", error="server restarted and the worktree is gone")
@@ -149,9 +147,14 @@ class TaskManager:
                 error = f"the server restarted {task['resume_attempts'] + 1} times during this task; gave up resuming"
                 self.store.add_event({"type": "error", "message": error}, task_id=task["id"])
                 self.store.update_task(task["id"], status="failed", error=error)
+            elif task["status"] == "queued":  # never started: simply start it now
+                self.running[task["id"]] = asyncio.create_task(self._pipeline(task["id"]))
             else:
                 self.store.update_task(task["id"], resume_attempts=task["resume_attempts"] + 1)
                 self.running[task["id"]] = asyncio.create_task(self._pipeline(task["id"], resume=True))
+        # Attempts that all finished while the judge was interrupted (or before it ran) get judged now.
+        for group_id in {t["group_id"] for t in self.store.tasks() if t["group_id"]}:
+            self._judge_later(group_id)
 
     async def _publish_task(self, task_id: str, **fields: Any) -> dict[str, Any]:
         task = self.store.update_task(task_id, **fields)
@@ -168,7 +171,25 @@ class TaskManager:
         self.store.add_event(event, task_id=task_id)
         await self.bus.publish({**event, "task_id": task_id})
 
-    async def create(self, repo_name: str, title: str, spec: str, conversation_id: str | None) -> dict[str, Any]:
+    async def create_attempts(
+        self, repo_name: str, title: str, spec: str, conversation_id: str | None, attempts: int,
+    ) -> list[dict[str, Any]]:
+        """Best-of-N: `attempts` independent tasks for the same spec. Once all have finished, a judge
+        picks one to keep and only that one gets a PR. One attempt is just a task."""
+        if not 1 <= attempts <= MAX_ATTEMPTS:
+            raise ValueError(f"attempts must be between 1 and {MAX_ATTEMPTS}")
+        if attempts == 1:
+            return [await self.create(repo_name, title, spec, conversation_id)]
+        group_id = uuid.uuid4().hex[:8]
+        return [
+            await self.create(repo_name, title, spec, conversation_id, group_id=group_id, attempt=n)
+            for n in range(1, attempts + 1)
+        ]
+
+    async def create(
+        self, repo_name: str, title: str, spec: str, conversation_id: str | None,
+        group_id: str | None = None, attempt: int | None = None,
+    ) -> dict[str, Any]:
         repo = self.config.repo(repo_name)
         if repo.access is not Access.WRITE:
             raise PermissionError(f"repo '{repo_name}' is read-only")
@@ -177,11 +198,18 @@ class TaskManager:
         task_id = uuid.uuid4().hex[:8]
         branch = f"agent/{_slug(title)}-{task_id}"
         worktree = WORKTREES_DIR / repo.name / task_id
-        await gitops.add_worktree(repo.path, worktree, branch)
-        task = self.store.create_task(
-            id=task_id, conversation_id=conversation_id, repo=repo.name, title=title, spec=spec,
-            branch=branch, base_sha=await gitops.head_sha(repo.path), worktree=str(worktree),
-        )
+        start = await gitops.task_base(repo.path)
+        await gitops.add_worktree(repo.path, worktree, branch, start)
+        try:
+            task = self.store.create_task(
+                id=task_id, conversation_id=conversation_id, repo=repo.name, title=title, spec=spec,
+                branch=branch, base_sha=await gitops.head_sha(worktree), worktree=str(worktree),
+                group_id=group_id, attempt=attempt,
+            )
+        except BaseException:
+            await gitops.remove_worktree(repo.path, worktree, branch)  # without a task row nothing else would
+            raise
+        await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": f"Branched {branch} from {start}"})
         await self.bus.publish({"type": "task_updated", "task": task})
         self.running[task_id] = asyncio.create_task(self._pipeline(task_id))
         return task
@@ -192,6 +220,28 @@ class TaskManager:
             job.cancel()
             return True
         return False
+
+    async def follow_up(self, task_id: str, message: str) -> dict[str, Any]:
+        """Ask a finished task for more: the implementer continues in the same worktree (and Claude
+        session, where it can), then the review rounds and the finish step run again. An open PR
+        gets the new commits."""
+        task = self.store.task(task_id)
+        if task is None:
+            raise KeyError(task_id)
+        if task_id in self.running or task["status"] not in SETTLED:
+            raise RuntimeError(f"the task is {task['status']}; follow up once it is ready, failed or stopped")
+        if not Path(task["worktree"]).is_dir():
+            raise RuntimeError("the task's worktree no longer exists")
+        if not message.strip():
+            raise RuntimeError("the follow-up is empty")
+        async with self.finish_locks[task_id]:  # a push or PR still in progress finishes first
+            await self._emit(task_id, {"type": "user", "text": message})
+            task = await self._publish_task(
+                task_id, status="queued", phase=None, error=None, finish_error=None, follow_up=message,
+                resume_attempts=0,
+            )
+            self.running[task_id] = asyncio.create_task(self._pipeline(task_id))
+        return task
 
     async def discard(self, task_id: str) -> None:
         # A running finish step (push, gh) completes first rather than lose its worktree halfway.
@@ -253,6 +303,26 @@ class TaskManager:
             raise RuntimeError(task["finish_error"] or "could not open a PR")
         return task["pr_url"]
 
+    async def pr_merged(self, task_id: str) -> None:
+        """The task's PR was merged on GitHub: its worktree and local branch are no longer needed."""
+        async with self.finish_locks[task_id]:
+            task = self.store.task(task_id)
+            if task["status"] not in SETTLED:
+                return
+            repo = self.config.repo(task["repo"])
+            await gitops.remove_worktree(repo.path, Path(task["worktree"]), task["branch"])
+            note = {"type": "finished", "agent": "pipeline", "url": task["pr_url"], "pr_state": "merged",
+                    "text": "The pull request was merged on GitHub; removed the task's worktree"}
+            await self._emit(task_id, note)
+            await self._publish_task(task_id, status="merged", pr_state="merged")
+            if self.bus.notifier:
+                await self.bus.notifier.send("PR merged", f"{task['title']} ({task['repo']})")
+
+    async def pr_closed(self, task_id: str) -> None:
+        """The task's PR was closed without merging. The worktree stays, in case the work is wanted."""
+        await self._emit(task_id, {"type": "warning", "message": "The pull request was closed without merging"})
+        await self._publish_task(task_id, pr_state="closed")
+
     async def finish(self, task_id: str) -> dict[str, Any]:
         return await self._publish_task(task_id, **await self._finish(task_id))
 
@@ -260,10 +330,11 @@ class TaskManager:
         """Commit leftover changes, push the task branch and open a PR; returns the task fields it set.
 
         Runs in the server process, not through the agent guard. Never merges and never pushes to
-        the default branch. Does nothing once a PR exists; a compare-page fallback is retried, since
-        `gh pr list` keeps that from opening a duplicate. Failures are returned as `finish_error`.
-        Serialized per task, and the result is stored before the lock is released, so a second run
-        sees the first one's PR.
+        the default branch, and refuses to push anything that looks like a credential. Once a PR is
+        open, only pushes (a follow-up's changes then update it); a compare-page fallback is retried,
+        since `gh pr list` keeps that from opening a duplicate. Failures are returned as
+        `finish_error`. Serialized per task, and the result is stored before the lock is released,
+        so a second run sees the first one's PR.
         """
         async with self.finish_locks[task_id]:
             fields = await self._finish_locked(task_id)
@@ -273,8 +344,6 @@ class TaskManager:
 
     async def _finish_locked(self, task_id: str) -> dict[str, Any]:
         task = self.store.task(task_id)
-        if task["pr_url"] and task["pr_state"] != "compare":
-            return {}
         if task["status"] in ("merged", "discarded"):  # merged or discarded while this run waited
             return {"finish_error": f"the task was {task['status']}, so no PR was opened"}
         try:
@@ -296,18 +365,32 @@ class TaskManager:
                 )
             if files:
                 await gitops.stage(worktree, ["."])
+            if leaks := await secretscan.staged_leaks(worktree, task["base_sha"]):
+                if files:
+                    await gitops.git(worktree, "reset", "--quiet")  # unstage again; the files stay as they are
+                raise RuntimeError(
+                    f"possible credentials in {', '.join(map(str, leaks))}. Remove them (and rotate any real "
+                    "key), then use Open PR"
+                )
+            if files:
                 await gitops.commit(worktree, f"{task['title']}\n\nTask {task_id}")
             if await gitops.head_sha(worktree) == task["base_sha"]:
                 raise RuntimeError("the task made no changes, so there is nothing to push")
             # An explicit refspec, so the push can only ever update the task's own branch.
-            await gitops.git(worktree, "push", "-u", "origin", f"refs/heads/{branch}:refs/heads/{branch}")
+            await gitops.git(worktree, "push", "-u", "origin", f"refs/heads/{branch}:refs/heads/{branch}",
+                             env=gitops.NO_PROMPT, timeout=gitops.PUSH_TIMEOUT_S)
         except Exception as exc:
             return await self._finish_failed(task_id, f"Could not push the branch: {exc}")
+        if task["pr_url"] and task["pr_state"] == "open":
+            note = {"type": "finished", "agent": "pipeline", "url": task["pr_url"], "pr_state": "open",
+                    "text": "Pushed the changes to the open pull request"}
+            await self._emit(task_id, note)
+            return {"finish_error": None}
         review = self.store.review(f"{task['repo']}@{task_id}")
         draft = bool(review and has_open_findings(review))  # the pipeline never gets here then; Open PR does
         try:
             body = self._pr_body(task, review)
-            url, state, error = await _gh_pr(worktree, base, branch, task["title"], body, draft), "open", None
+            url, state, error = await github.open_pr(worktree, base, branch, task["title"], body, draft), "open", None
         except Exception as exc:
             error = f"gh could not open the PR ({exc})"
             remote = gitops.github_repo(await gitops.remote_url(worktree) or "")
@@ -319,7 +402,9 @@ class TaskManager:
                 else "Pushed the branch; open the compare page to create the PR")
         if new:
             text += f". Committed new files: {', '.join(new)}"
-        await self._emit(task_id, {"type": "finished", "agent": "pipeline", "url": url, "pr_state": state, "text": text})
+        await self._emit(
+            task_id, {"type": "finished", "agent": "pipeline", "url": url, "pr_state": state, "text": text}
+        )
         return {"pr_url": url, "pr_state": state, "finish_error": error}
 
     async def _finish_failed(self, task_id: str, message: str) -> dict[str, Any]:
@@ -342,11 +427,6 @@ class TaskManager:
         return "\n\n".join(parts)
 
     def _implementer_options(self, ws, session_id: str | None) -> ClaudeAgentOptions:
-        scope = {"task_id": ws.task_id}
-
-        async def approve(tool: str, args: dict[str, Any], reason: str) -> bool:
-            return await self.bus.request_approval(scope, tool, approval_detail(tool, args), reason)
-
         implementer = load_agent("implementer", self.config.models.implementer)
         prompt = implementer.prompt + "\n\n" + bootstrap.environment_section(ws.repo, ws.path, "implementer")
         return ClaudeAgentOptions(
@@ -356,10 +436,13 @@ class TaskManager:
             allowed_tools=IMPLEMENTER_TOOLS,
             disallowed_tools=["PowerShell", "Agent", "Task", "WebSearch", "WebFetch"],
             hooks={"PreToolUse": [
-                guard_hook([ws.as_root()], ws.path, approve, self.config.auto_approve),
-                bootstrap.dependency_link_hook(ws.path, lambda links, command: self._unlinked(ws.task_id, links, command)),
+                guard_hook([ws.as_root()], ws.path, self.bus.approver({"task_id": ws.task_id}),
+                           ApprovalPolicy(self.config.auto_approve, self.store.approval_rules)),
+                bootstrap.dependency_link_hook(
+                    ws.path, lambda links, command: self._unlinked(ws.task_id, links, command)
+                ),
             ]},
-            setting_sources=["project"],
+            setting_sources=self.config.agents.setting_sources,
             settings=NO_ATTRIBUTION,
             max_turns=self.config.max_turns,
             resume=session_id,
@@ -392,15 +475,18 @@ class TaskManager:
                 raise ResumeFailed(str(exc)) from exc
             raise
 
-    async def _resume_implementer(self, ws, session_id: str | None, fresh_prompt: str) -> dict[str, Any]:
-        """After a restart: continue the saved session, or rerun the phase from `fresh_prompt`.
+    async def _continue_implementer(
+        self, ws, session_id: str | None, prompt: str, fresh_prompt: str,
+    ) -> dict[str, Any]:
+        """Send `prompt` to the saved implementer session, or, if it can't be resumed, start a new
+        session with `fresh_prompt` (which must stand on its own).
 
-        Only a session that could not be resumed at all is rerun; a resumed session that fails
+        Only a session that could not be resumed at all is replaced; a resumed session that fails
         later fails the task as usual.
         """
         if session_id:
             try:
-                return await self._implement(ws, RESUME_PROMPT, session_id)
+                return await self._implement(ws, prompt, session_id)
             except ResumeFailed as exc:
                 if self.shutting_down:
                     raise
@@ -408,7 +494,14 @@ class TaskManager:
         else:
             text = "No saved session to resume, restarted phase from the spec"
         await self._emit(ws.task_id, {"type": "resumed", "agent": "pipeline", "text": text})
-        return await self._implement(ws, fresh_prompt + RESTART_NOTE, None)
+        return await self._implement(ws, fresh_prompt, None)
+
+    async def _wait_for_slot(self, task_id: str) -> None:
+        if self.slots.locked():
+            limit = self.config.max_parallel_tasks
+            text = f"Waiting for a free slot ({limit} task{'s' if limit > 1 else ''} already running)"
+            await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": text})
+        await self.slots.acquire()
 
     async def _bootstrap(self, ws) -> None:
         """Prepare a new worktree: link node_modules from the main checkout, run the repo's setup.
@@ -422,11 +515,11 @@ class TaskManager:
         except (OSError, gitops.GitError) as exc:
             await self._emit(ws.task_id, {"type": "warning", "message": f"Could not link node_modules: {exc}"})
         for failure in await bootstrap.run_setup(ws.repo.setup, ws.path):
-            await self._emit(ws.task_id, {"type": "warning", "message": f"Setup command failed (continuing): {failure}"})
+            message = f"Setup command failed (continuing): {failure}"
+            await self._emit(ws.task_id, {"type": "warning", "message": message})
 
     async def _unlinked(self, task_id: str, links: list[str], command: str) -> None:
-        text = f"Replaced the shared {', '.join(links)} with the worktree's own before `{command[:200]}`"
-        await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": text})
+        await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": bootstrap.unlink_note(links, command)})
 
     async def _record_phase(
         self, task_id: str, phase: str, round_no: int | None, started: float, stats: dict[str, Any] | None = None,
@@ -453,12 +546,18 @@ class TaskManager:
     async def _pipeline(self, task_id: str, resume: bool = False) -> None:
         task = self.store.task(task_id)
         ws = get_workspace(self.config, self.store, task["repo"], task_id)
+        follow_up = task["follow_up"]
+        has_slot = False
         try:
+            await self._wait_for_slot(task_id)
+            has_slot = True
             spec_prompt = (
                 f"Task: {task['title']}\n\n{task['spec']}\n\n"
                 f"You are in an isolated git worktree on branch {task['branch']}. "
                 "Do not commit: the user reviews and commits the changes."
             )
+            if follow_up:  # stands on its own, for when the earlier session can't be resumed
+                spec_prompt += f"\n\nThat work is done (see the worktree). The user then asked:\n{follow_up}"
             # The phase to pick up after a restart; None once it has been resumed (or on a fresh run).
             resume_phase = None
             start_round = 0
@@ -478,16 +577,22 @@ class TaskManager:
                 await self._publish_task(task_id, status="implementing", phase="implementing")
                 started = time.time()
                 if resume_phase:
-                    stats = await self._resume_implementer(ws, task["session_id"], spec_prompt)
+                    fresh = spec_prompt + RESTART_NOTE
+                    stats = await self._continue_implementer(ws, task["session_id"], RESUME_PROMPT, fresh)
+                elif follow_up:
+                    prompt = FOLLOW_UP_PROMPT + follow_up
+                    stats = await self._continue_implementer(ws, task["session_id"], prompt, spec_prompt)
                 else:
                     stats = await self._implement(ws, spec_prompt, None)
                 await self._record_phase(task_id, "implement", None, started, stats)
                 resume_phase = None
-            # Another fix + review round only follows open (blocking or should_fix) findings, up to max_review_rounds reviews.
+            # Another fix + review round only follows open (blocking or should_fix) findings,
+            # up to max_review_rounds reviews.
             for round_no in range(start_round, max_rounds):
                 if resume_phase != "fixing":  # reviews are read-only, so a resumed one just reruns
                     await self._publish_task(task_id, status="reviewing", phase="reviewing", review_rounds=round_no + 1)
-                    await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": f"Review round {round_no + 1}"})
+                    note = {"type": "text", "agent": "pipeline", "text": f"Review round {round_no + 1}"}
+                    await self._emit(task_id, note)
                     started, stats = time.time(), {}
                     review = await review_workspace(ws, self.config, self.store, self.bus, stats=stats)
                     if self.shutting_down:  # an interrupted review is no verdict; rerun it on the next start
@@ -507,13 +612,16 @@ class TaskManager:
                 started = time.time()
                 if resume_phase == "fixing":
                     findings = _format_findings(self.store.review(ws.key) or {})
-                    stats = await self._resume_implementer(ws, task["session_id"], f"{spec_prompt}\n\n{FIX_PROMPT}{findings}")
+                    fresh = f"{spec_prompt}\n\n{FIX_PROMPT}{findings}{RESTART_NOTE}"
+                    stats = await self._continue_implementer(ws, task["session_id"], RESUME_PROMPT, fresh)
                 else:
-                    stats = await self._implement(ws, FIX_PROMPT + _format_findings(review), self.store.task(task_id)["session_id"])
+                    session_id = self.store.task(task_id)["session_id"]
+                    stats = await self._implement(ws, FIX_PROMPT + _format_findings(review), session_id)
                 await self._record_phase(task_id, "fix", round_no + 1, started, stats)
                 resume_phase = None
             summary = self._timing_summary(task_id)
-            await self._emit(task_id, {"type": "timing", "agent": "pipeline", "text": f"Finished: {summary}", "summary": summary})
+            timing = {"type": "timing", "agent": "pipeline", "text": f"Finished: {summary}", "summary": summary}
+            await self._emit(task_id, timing)
             # Ready first, so a restart during the push does not rerun the review; the published
             # update then carries the PR link, for the notification.
             self.store.update_task(task_id, status="ready")
@@ -522,9 +630,13 @@ class TaskManager:
                 fields = {"finish_error": "the final review still has open findings, so no PR was opened; "
                                           "fix them, or use Open PR for a draft PR that lists them"}
                 await self._emit(task_id, {"type": "warning", "message": fields["finish_error"]})
+            elif self._awaiting_judgement(task):
+                fields = {}
+                text = "Done. Waiting for the other attempts; then the best one gets the PR"
+                await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": text})
             else:
                 fields = await self._finish(task_id)
-            await self._publish_task(task_id, status="ready", timing=summary, **fields)
+            await self._publish_task(task_id, status="ready", timing=summary, follow_up=None, **fields)
         except asyncio.CancelledError:
             # Stop and discard are user actions; any other cancellation is the server shutting down,
             # which leaves the task active so the next start resumes it.
@@ -536,6 +648,47 @@ class TaskManager:
             await self._emit(task_id, {"type": "error", "message": f"{type(exc).__name__}: {exc}"})
             await self._publish_task(task_id, status="failed", error=str(exc))
         finally:
+            if has_slot:
+                self.slots.release()
             self.running.pop(task_id, None)
             self.discarding.discard(task_id)
             self.stopping.discard(task_id)
+            if task["group_id"] and not self.shutting_down:
+                self._judge_later(task["group_id"])
+
+    # best-of-N
+
+    def _awaiting_judgement(self, task: dict[str, Any]) -> bool:
+        return bool(task["group_id"]) and self.store.review(_group_key(task["group_id"])) is None
+
+    def _judge_later(self, group_id: str) -> None:
+        job = asyncio.create_task(self.judge_if_complete(group_id))
+        self.judging.add(job)
+        job.add_done_callback(self.judging.discard)
+
+    async def judge_if_complete(self, group_id: str) -> None:
+        """Once every attempt in the group has finished, pick the one to keep (once per group) and
+        finish it: push and open its PR, if its review is clean."""
+        async with self.group_locks[group_id]:
+            attempts = self.store.group_tasks(group_id)
+            if self.store.review(_group_key(group_id)) or any(
+                t["status"] in ACTIVE or t["id"] in self.running for t in attempts
+            ):
+                return
+            ready = [t for t in attempts if t["status"] == "ready"]
+            if not ready:
+                verdict = {"winner": None, "summary": "No attempt finished successfully.", "ranking": []}
+            elif len(ready) == 1:
+                verdict = {"winner": ready[0]["id"], "summary": "Only this attempt finished.", "ranking": []}
+            else:
+                verdict = await judge.judge_attempts(self.config, self.store, self.bus, group_id, ready)
+            self.store.save_review(_group_key(group_id), verdict)
+            winner = next((t for t in attempts if t["id"] == verdict["winner"]), None)
+            for t in attempts:
+                chosen = t["id"] == verdict["winner"]
+                text = ("This attempt was chosen. " if chosen else
+                        f"Attempt {winner['attempt']} was chosen. " if winner else "") + verdict["summary"]
+                await self._emit(t["id"], {"type": "text", "agent": "judge", "text": text})
+                await self._publish_task(t["id"], chosen=int(chosen))
+            if winner and judge.clean_review(self.store, winner):
+                await self.finish(winner["id"])

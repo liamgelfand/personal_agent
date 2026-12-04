@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from . import procs
+
 
 class GitError(RuntimeError):
     pass
@@ -18,24 +20,19 @@ class GitError(RuntimeError):
 
 # For commands that talk to a remote in the background: fail instead of asking for credentials.
 NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+FETCH_TIMEOUT_S = 30
+PUSH_TIMEOUT_S = 120
 
 
 async def git(root: Path, *args: str, check: bool = True, env: dict[str, str] | None = None,
               timeout: float | None = None) -> str:
-    proc = await asyncio.create_subprocess_exec(
-        "git", "-C", str(root), *args,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        env={**os.environ, **env} if env else None,
-    )
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise GitError(f"git {' '.join(args)} timed out") from None
-    if check and proc.returncode != 0:
-        raise GitError(err.decode(errors="replace").strip() or f"git {' '.join(args)} failed")
-    return out.decode(errors="replace")
+        result = await procs.run("git", "-C", str(root), *args, env=env, timeout=timeout)
+    except procs.CommandTimeout as exc:
+        raise GitError(str(exc)) from None
+    if check and result.returncode != 0:
+        raise GitError(result.err.strip() or f"git {' '.join(args)} failed")
+    return result.out
 
 
 async def is_repo(root: Path) -> bool:
@@ -150,6 +147,72 @@ async def commit(root: Path, message: str) -> str:
     return (await git(root, "rev-parse", "--short", "HEAD")).strip()
 
 
+# The git panel: remotes, branches and history of a checkout.
+
+_TRACK = re.compile(r"(ahead|behind) (\d+)")
+_SHA = re.compile(r"^[0-9a-f]{4,40}$")
+_BRANCH_NAME = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)[\w./-]+(?<![./])$")
+LOG_LIMIT = 50
+
+
+async def fetch(root: Path) -> None:
+    await git(root, "fetch", "--prune", "origin", env=NO_PROMPT, timeout=PUSH_TIMEOUT_S)
+
+
+async def pull(root: Path) -> str:
+    """Fast-forward the current branch to its upstream; refuses (rather than merges) when they diverged."""
+    return await git(root, "pull", "--ff-only", env=NO_PROMPT, timeout=PUSH_TIMEOUT_S)
+
+
+async def push(root: Path) -> str:
+    """Push the current branch to origin under the same name, setting it as the upstream."""
+    branch = (await git(root, "branch", "--show-current")).strip()
+    if not branch:
+        raise GitError("not on a branch (detached HEAD), so there is nothing to push")
+    return await git(root, "push", "-u", "origin", f"refs/heads/{branch}:refs/heads/{branch}",
+                     env=NO_PROMPT, timeout=PUSH_TIMEOUT_S)
+
+
+async def branches(root: Path) -> dict[str, Any]:
+    """Local branches with their upstream and how far ahead/behind it they are, and the current one."""
+    out = await git(root, "for-each-ref", "--sort=-committerdate",
+                    "--format=%(refname:short)%00%(upstream:short)%00%(upstream:track)", "refs/heads")
+    found = []
+    for line in out.splitlines():
+        name, upstream, track = (line.split("\0") + ["", ""])[:3]
+        counts = {kind: int(n) for kind, n in _TRACK.findall(track)}
+        found.append({"name": name, "upstream": upstream or None,
+                      "ahead": counts.get("ahead", 0), "behind": counts.get("behind", 0)})
+    current = (await git(root, "branch", "--show-current")).strip() or None
+    return {"current": current, "branches": found}
+
+
+async def switch(root: Path, branch: str, create: bool = False) -> None:
+    """Check out another branch (or create it from HEAD). Git refuses if uncommitted changes would be lost."""
+    if not _BRANCH_NAME.match(branch):
+        raise GitError(f"not a valid branch name: {branch!r}")
+    await git(root, "switch", *(["-c"] if create else []), branch)
+
+
+async def log(root: Path, limit: int = LOG_LIMIT) -> list[dict[str, Any]]:
+    """The newest commits on the current branch."""
+    if not await has_commits(root):
+        return []
+    out = await git(root, "log", f"-n{limit}", "--format=%H%x00%h%x00%an%x00%at%x00%s")
+    commits = []
+    for line in out.splitlines():
+        sha, short, author, at, subject = line.split("\0", 4)
+        commits.append({"sha": sha, "short": short, "author": author, "time": int(at), "subject": subject})
+    return commits
+
+
+async def show_commit(root: Path, sha: str) -> str:
+    """A commit's message and the files it changed (with line counts)."""
+    if not _SHA.match(sha):
+        raise GitError(f"not a commit id: {sha!r}")
+    return await git(root, "show", "--stat", "--format=%H%n%an <%ae>%n%ad%n%n%B", "--no-color", sha)
+
+
 async def staged_diff(root: Path) -> str:
     return await git(root, "diff", "--cached")
 
@@ -209,9 +272,27 @@ def compare_url(owner: str, repo: str, base: str, branch: str, title: str) -> st
     )
 
 
-async def add_worktree(repo: Path, path: Path, branch: str) -> None:
+async def task_base(repo: Path) -> str:
+    """The ref a new task branches from: the branch its PR will target, as fresh as we can get it.
+
+    origin's default branch after a fetch, so the PR holds only the task's own commits even when
+    another branch is checked out; failing that (no origin, offline), the local default branch;
+    failing that, whatever is checked out.
+    """
+    base = await default_branch(repo)
+    if await remote_url(repo):
+        await git(repo, "fetch", "--quiet", "origin", base, check=False, env=NO_PROMPT, timeout=FETCH_TIMEOUT_S)
+        if await _exists(repo, f"refs/remotes/origin/{base}"):
+            return f"origin/{base}"
+    if await _exists(repo, f"refs/heads/{base}"):
+        return base
+    return "HEAD"
+
+
+async def add_worktree(repo: Path, path: Path, branch: str, start: str = "HEAD") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    await git(repo, "worktree", "add", "-b", branch, str(path), "HEAD")
+    # --no-track: a branch started from origin/main must not push to (or pull from) main.
+    await git(repo, "worktree", "add", "--no-track", "-b", branch, str(path), start)
 
 
 def is_link(path: Path) -> bool:
@@ -221,6 +302,11 @@ def is_link(path: Path) -> bool:
     except OSError:
         return False
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def is_junction(path: Path) -> bool:
+    """A Windows directory junction: a link that is_symlink() misses and rmtree refuses."""
+    return is_link(path) and not path.is_symlink()
 
 
 def package_dirs(root: Path) -> list[Path]:

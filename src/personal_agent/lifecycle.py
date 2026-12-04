@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import logging
 import os
 import time
 from collections.abc import Awaitable, Callable
 
 CHECK_INTERVAL_S = 15
+
+log = logging.getLogger(__name__)
 
 # SetThreadExecutionState flags (winbase.h).
 ES_CONTINUOUS = 0x80000000
@@ -77,7 +80,7 @@ async def run(
             if keep_awake:
                 keep_awake.set(busy)
             if tracker and tracker.check(busy or connected()):
-                print("personal-agent: idle with no window open; stopping the server", flush=True)
+                log.info("Idle with no window open; stopping the server")
                 if keep_awake:
                     keep_awake.set(False)
                 await stop()

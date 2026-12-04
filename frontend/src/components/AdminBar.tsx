@@ -3,6 +3,18 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../store'
 
+// Restart the server, asking first when that would stop running agents.
+async function restartServer() {
+  const { showError } = useApp.getState()
+  try {
+    await api.restart()
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e)
+    if (!message.includes('agents are running')) return showError(e)
+    if (confirm(`${message}\n\nRestart anyway? Running agents will be stopped.`)) await api.restart(true).catch(showError)
+  }
+}
+
 // Shown when this app's own source changed (usually an agent working on personal_agent):
 // one button rebuilds the UI and/or restarts the server, whichever changed, without leaving the browser.
 export function AdminBar() {
@@ -10,6 +22,7 @@ export function AdminBar() {
   const restarting = useApp((s) => s.restarting)
   const log = useApp((s) => s.adminLog)
   const showError = useApp((s) => s.showError)
+  const appUpdated = useApp((s) => s.appUpdated)
   const [built, setBuilt] = useState(false)
   const wasBuilding = useRef(false)
   const applying = useRef(false)
@@ -23,7 +36,7 @@ export function AdminBar() {
       const finishing = applying.current
       applying.current = false
       if (admin && !admin.pending.ui) {
-        if (finishing && admin.pending.server) void restart()
+        if (finishing && admin.pending.server) void restartServer()
         else if (finishing) location.reload()
         else setBuilt(true)
       }
@@ -31,21 +44,18 @@ export function AdminBar() {
   }, [admin])
 
   if (!admin) return null
+  if (appUpdated) {
+    return (
+      <div className="admin-bar" role="status">
+        <RotateCw size={13} />
+        <span className="ellipsis">The app was updated. Save your open files, then reload to use the new version.</span>
+        <div className="spacer" />
+        <button className="btn sm primary" onClick={() => location.reload()}>Reload page</button>
+      </div>
+    )
+  }
   const { server, ui } = admin.pending
   if (!server && !ui && !admin.building && !restarting && !built) return null
-
-  async function restart() {
-    try {
-      await api.restart()
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e)
-      if (message.includes('agents are running') && confirm(`${message}\n\nRestart anyway? Running agents will be stopped.`)) {
-        await api.restart(true).catch(showError)
-      } else if (!message.includes('agents are running')) {
-        showError(e)
-      }
-    }
-  }
 
   function apply() {
     if (ui) {
@@ -54,7 +64,7 @@ export function AdminBar() {
         applying.current = false
         showError(e)
       })
-    } else void restart()
+    } else void restartServer()
   }
 
   let text: string

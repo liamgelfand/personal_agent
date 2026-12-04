@@ -1,11 +1,14 @@
-import { Check, CircleAlert, GitBranch, LoaderCircle, Minus, Plus, Undo2 } from 'lucide-react'
+import { Check, CircleAlert, LoaderCircle, MessageSquareText, Minus, Plus, Undo2, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
+import { formatComments } from '../diffComments'
+import { GitBar, History } from './GitBar'
+import { send } from '../socket'
 import { tabId, useApp } from '../store'
 import { wsKey } from '../types'
 import type { FileStatus, Finding, GitStatus, WorkspaceRef } from '../types'
 
-export const SEVERITY_LABEL = { blocking: 'Blocking', should_fix: 'Should fix', nit: 'Nit' }
+const SEVERITY_LABEL = { blocking: 'Blocking', should_fix: 'Should fix', nit: 'Nit' }
 
 function letter(f: FileStatus, staged: boolean) {
   if (f.untracked) return 'U'
@@ -20,6 +23,64 @@ export function FindingRow({ finding, onClick, showDetail = false }: { finding: 
       <span className="where">{finding.file}:{finding.line}</span>
       {showDetail && <span className="detail">{finding.detail}</span>}
     </button>
+  )
+}
+
+// Line comments made in this workspace's diffs (right-click > Comment for the agent), sent as one
+// message: to the task itself in a task worktree (a follow-up), else to the open chat.
+function DiffComments({ ws }: { ws: WorkspaceRef }) {
+  const comments = useApp((s) => s.diffComments[wsKey(ws)]) ?? []
+  const activeConv = useApp((s) => s.activeConv)
+  const openTab = useApp((s) => s.openTab)
+  const removeDiffComment = useApp((s) => s.removeDiffComment)
+  const clearDiffComments = useApp((s) => s.clearDiffComments)
+  const showError = useApp((s) => s.showError)
+  const showInfo = useApp((s) => s.showInfo)
+
+  async function sendComments() {
+    const message = formatComments(comments)
+    try {
+      if (ws.task) {
+        await api.followUpTask(ws.task, message)
+        showInfo('Sent to the task as a follow-up')
+      } else if (activeConv && send({ type: 'chat', conversation_id: activeConv, prompt: message })) {
+        showInfo('Sent to the open chat')
+      } else {
+        return showError('Open a chat to send the comments to')
+      }
+      clearDiffComments(ws)
+    } catch (e) {
+      showError(e)
+    }
+  }
+
+  return (
+    <section>
+      <h3 className="section-title">
+        Comments for the agent <span className="count">{comments.length}</span>
+        {comments.length > 0 && (
+          <button className="text-btn" onClick={sendComments}>{ws.task ? 'Send to task' : 'Send to chat'}</button>
+        )}
+      </h3>
+      {comments.length === 0 && (
+        <p className="pad faint small">In a diff, right-click a line and choose Comment for the agent (Ctrl+Alt+M).</p>
+      )}
+      {comments.map((c, i) => (
+        <div key={`${c.path}:${c.line}:${i}`} className="change-row" title={c.code}
+          onClick={() => openTab({ id: tabId.file(ws, c.path), kind: 'file', ws, path: c.path, line: c.line })}>
+          <MessageSquareText size={12} className="faint" />
+          <span className="change-path">
+            <span>{c.text}</span>
+            <span className="dir">{c.path}:{c.line}</span>
+          </span>
+          <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+            <button className="icon-btn" title="Remove comment" aria-label="Remove comment" onClick={() => removeDiffComment(ws, i)}>
+              <X size={13} />
+            </button>
+          </span>
+        </div>
+      ))}
+    </section>
   )
 }
 
@@ -128,10 +189,7 @@ export function ChangesPanel({ ws }: { ws: WorkspaceRef }) {
   const review = reviewState?.review
   return (
     <div className="panel-body">
-      <div className="branch">
-        <GitBranch size={13} />
-        <span className="ellipsis mono">{status?.branch.split('...')[0] ?? ''}</span>
-      </div>
+      <GitBar ws={ws} />
 
       {readOnly ? (
         <p className="pad faint small">Read-only repo. You can review diffs; staging and commits are disabled.</p>
@@ -171,6 +229,10 @@ export function ChangesPanel({ ws }: { ws: WorkspaceRef }) {
         {unstaged.map((f) => row(f, false))}
         {status && status.files.length === 0 && <p className="pad faint small">Working tree clean.</p>}
       </section>
+
+      <DiffComments ws={ws} />
+
+      <History ws={ws} />
 
       <section className="review">
         <h3 className="section-title">

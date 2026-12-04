@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../store'
 import type { AuthStatus } from '../types'
+import { PermissionsPanel } from './PermissionsPanel'
 import { PhonePanel } from './PhonePanel'
 
 const WINDOW_LABELS: Record<string, string> = { five_hour: '5-hour', seven_day: 'Weekly' }
@@ -86,6 +87,7 @@ Billing mode: ${auth.billing}`}
           <SquareTerminal size={15} />
         </button>
       )}
+      <PermissionsPanel />
       <PhonePanel />
     </header>
   )

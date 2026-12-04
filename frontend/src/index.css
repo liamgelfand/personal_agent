@@ -136,6 +136,7 @@ svg { flex-shrink: 0; }
   display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px;
   font-size: 11px; font-weight: 500; color: var(--text-2); background: var(--surface-3); white-space: nowrap;
 }
+.tag.ok { color: var(--ok); }
 
 /* layout */
 .ide { display: flex; flex-direction: column; height: 100vh; }
@@ -225,6 +226,12 @@ svg { flex-shrink: 0; }
 }
 .section-title .text-btn { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 500; }
 .branch { display: flex; align-items: center; gap: 6px; padding: 12px 12px 4px; color: var(--text-2); font-size: 12px; }
+/* The checkout's branch picker and fetch / pull / push (GitBar). */
+.git-bar { display: flex; align-items: center; gap: 6px; padding: 10px 12px 4px; color: var(--text-2); font-size: 12px; }
+.git-bar .branch-select { height: 24px; font-size: 12px; padding: 0 4px; min-width: 0; max-width: 60%; }
+.git-bar .small { display: inline-flex; align-items: center; gap: 1px; }
+.section-title.clickable { cursor: pointer; user-select: none; }
+.commit-detail { margin: 0 12px 8px; padding: 8px; font-size: 11px; white-space: pre-wrap; background: var(--surface-2); border-radius: 6px; max-height: 280px; overflow: auto; }
 .commit-box { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px 4px; }
 .commit-box textarea { resize: vertical; padding: 8px 10px; min-height: 56px; }
 
@@ -332,6 +339,8 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
 .finding-glyph.sev-blocking { background: var(--danger); }
 .finding-glyph.sev-should_fix { background: var(--warn); }
 .finding-glyph.sev-nit { background: var(--text-3); }
+/* Your own comments for the agent, in the diff gutter. */
+.comment-glyph { width: 8px !important; height: 8px !important; border-radius: 2px; margin: 6px 0 0 5px; background: var(--accent); }
 .finding-line.sev-blocking { background: rgba(239, 91, 91, 0.1); }
 .finding-line.sev-should_fix { background: rgba(217, 162, 58, 0.1); }
 
@@ -360,6 +369,20 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
 .title-input { flex: 1; height: 26px; }
 .context-bar { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text-2); flex-shrink: 0; }
 .context-bar select { height: 26px; font-size: 12px; padding: 0 6px; min-width: 0; flex: 1; max-width: 260px; }
+.context-bar select.model-select { flex: 0 1 auto; max-width: 160px; }
+.context-meter { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; }
+/* Messages queued behind the running turn, just above the composer. */
+.queued { display: flex; flex-direction: column; gap: 2px; padding: 6px 14px 0; flex-shrink: 0; }
+.queued-item { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); padding: 4px 8px; border: 1px dashed var(--border); border-radius: 6px; }
+.queued-item .ellipsis { flex: 1; min-width: 0; }
+/* Images on a message, and pasted ones waiting in the composer. */
+.attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.attachments.pending { padding: 4px 12px 0; margin: 0; }
+.thumb { display: block; width: 64px; height: 64px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); }
+.thumb-wrap { position: relative; }
+.thumb-remove { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); display: grid; place-items: center; padding: 0; cursor: pointer; }
+.compacted { font-size: 12px; color: var(--text-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+.compacted summary { cursor: pointer; font-weight: 500; }
 .empty-chat { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--text-3); }
 
 .history { flex: 1; display: flex; flex-direction: column; min-height: 0; }
@@ -490,6 +513,9 @@ a.btn { text-decoration: none; }
 .checkpoint-files { flex-basis: 100%; display: flex; flex-direction: column; gap: 2px; padding: 4px 0 2px 16px; }
 
 /* update banner */
+/* Floats over the top of the editor, so Monaco keeps its full height. */
+.editor-notice { position: absolute; top: 0; left: 0; right: 0; z-index: 5; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 12.5px; color: var(--text-2); }
+.editor-notice svg { color: var(--warn); flex-shrink: 0; }
 .admin-bar { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: 12.5px; color: var(--text-2); flex-shrink: 0; }
 
 /* popover (phone access) */

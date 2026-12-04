@@ -7,7 +7,7 @@ import pytest
 from personal_agent import terminal
 from personal_agent.config import SCRATCH_DIR, Access, Config, Repo
 from personal_agent.store import Store
-from personal_agent.terminal import Terminals, TerminalError
+from personal_agent.terminal import TerminalError, Terminals
 from personal_agent.workspace import WorkspaceError
 
 HOST = "127.0.0.1:8000"
@@ -117,19 +117,20 @@ def test_windows_binary_input_keeps_every_byte():
 # who may open one
 
 def test_terminal_client_allowed(monkeypatch):
-    from personal_agent import server
+    from personal_agent import services
+    from personal_agent.routes import sockets
 
-    monkeypatch.setattr(server.config.remote, "enabled", False)
-    monkeypatch.setattr(server.config.terminal, "allow_remote", False)
-    assert server.terminal_client_allowed("127.0.0.1") and server.terminal_client_allowed("::1")
-    assert not server.terminal_client_allowed("100.64.0.5")
-    assert not server.terminal_client_allowed(None)
-    monkeypatch.setattr(server.config.remote, "enabled", True)
-    assert not server.terminal_client_allowed("100.64.0.5")  # remote access alone isn't enough
-    monkeypatch.setattr(server.config.terminal, "allow_remote", True)
-    assert server.terminal_client_allowed("100.64.0.5")
-    monkeypatch.setattr(server.config.remote, "enabled", False)
-    assert not server.terminal_client_allowed("100.64.0.5")
+    monkeypatch.setattr(services.config.remote, "enabled", False)
+    monkeypatch.setattr(services.config.terminal, "allow_remote", False)
+    assert sockets.terminal_client_allowed("127.0.0.1", {}) and sockets.terminal_client_allowed("::1", {})
+    assert not sockets.terminal_client_allowed("100.64.0.5", {})
+    assert not sockets.terminal_client_allowed(None, {})
+    monkeypatch.setattr(services.config.remote, "enabled", True)
+    assert not sockets.terminal_client_allowed("100.64.0.5", {})  # remote access alone isn't enough
+    monkeypatch.setattr(services.config.terminal, "allow_remote", True)
+    assert sockets.terminal_client_allowed("100.64.0.5", {})
+    monkeypatch.setattr(services.config.remote, "enabled", False)
+    assert not sockets.terminal_client_allowed("100.64.0.5", {})
 
 
 @pytest.fixture
@@ -137,17 +138,17 @@ def ws_client(monkeypatch, repos):
     """A TestClient for the terminal socket, with shells faked so refusals are tested without one."""
     from fastapi.testclient import TestClient
 
-    from personal_agent import server
+    from personal_agent import server, services
 
-    monkeypatch.setattr(server.config, "repos", repos)
-    monkeypatch.setattr(server.config.remote, "enabled", False)
+    monkeypatch.setattr(services.config, "repos", repos)
+    monkeypatch.setattr(services.config.remote, "enabled", False)
     started = []
 
     async def fake_open(key, argv, cwd, cols=80, rows=24):
         started.append(cwd)
         raise TerminalError("fake: no shell in this test")
 
-    monkeypatch.setattr(server.terminals, "open", fake_open)
+    monkeypatch.setattr(services.terminals, "open", fake_open)
 
     def connect(query: str, client=("127.0.0.1", 50000), headers=HEADERS):
         return TestClient(server.app, client=client).websocket_connect(f"/api/terminal/ws?{query}", headers=headers)
@@ -166,10 +167,10 @@ def refusal(session) -> str:
 def test_terminal_socket_forwards_text_binary_and_resize(monkeypatch, repos):
     from fastapi.testclient import TestClient
 
-    from personal_agent import server
+    from personal_agent import server, services
 
-    monkeypatch.setattr(server.config, "repos", repos)
-    monkeypatch.setattr(server.config.remote, "enabled", False)
+    monkeypatch.setattr(services.config, "repos", repos)
+    monkeypatch.setattr(services.config.remote, "enabled", False)
     calls = []
 
     class FakeSession:
@@ -188,7 +189,7 @@ def test_terminal_socket_forwards_text_binary_and_resize(monkeypatch, repos):
     async def fake_open(key, argv, cwd, cols=80, rows=24):
         return FakeSession()
 
-    monkeypatch.setattr(server.terminals, "open", fake_open)
+    monkeypatch.setattr(services.terminals, "open", fake_open)
     client = TestClient(server.app, client=("127.0.0.1", 50000))
     with client.websocket_connect("/api/terminal/ws?repo=rw&id=t1", headers=HEADERS) as ws:
         ws.send_bytes("dir \u00e9\r".encode())

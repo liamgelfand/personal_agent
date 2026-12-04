@@ -12,6 +12,7 @@ export type Conversation = {
   repo: string | null
   mode: Mode
   session_id: string | null
+  model: string | null // null: the configured orchestrator model
   created_at: number
   updated_at: number
   busy?: boolean
@@ -32,8 +33,16 @@ export type Task = {
   status: TaskStatus
   review_rounds: number
   pr_url: string | null
-  // 'open': a real PR; 'compare': pr_url is GitHub's compare page (gh could not open the PR)
-  pr_state: 'open' | 'compare' | null
+  // 'open': a real PR; 'compare': pr_url is GitHub's compare page (gh could not open the PR);
+  // 'merged' / 'closed': what happened to the PR on GitHub (see prsync.py)
+  pr_state: 'open' | 'compare' | 'merged' | 'closed' | null
+  pr_checks: { state: 'passing' | 'failing' | 'pending'; failed: string[] } | null // CI on the PR
+  pr_review: 'APPROVED' | 'CHANGES_REQUESTED' | 'REVIEW_REQUIRED' | null
+  pr_comments: number // review feedback on the PR
+  // Best-of-N: attempts at one task share group_id; once judged, chosen is 1 for the kept one, 0 for the rest
+  group_id: string | null
+  attempt: number | null
+  chosen: number | null
   finish_error: string | null // why the push/PR after review failed; the task stays ready
   error: string | null
   timing: string | null // per-phase durations once finished, e.g. "implement 9m, review 5m"
@@ -58,10 +67,14 @@ export type Review = {
 
 // Persisted conversation/task events plus live-only ones.
 export type AgentEvent =
-  | { type: 'user'; text: string }
+  | { type: 'user'; text: string; images?: string[] } // images: attachment ids
   | { type: 'text'; agent: string; text: string }
   | { type: 'tool'; agent: string; name: string; summary: string; subagent: string | null }
-  | { type: 'result'; is_error: boolean; num_turns: number; cost_usd: number | null; errors: string[] | null }
+  | {
+      type: 'result'; is_error: boolean; num_turns: number; cost_usd: number | null; errors: string[] | null
+      context_tokens?: number | null; context_window?: number | null // how full the context window got
+    }
+  | { type: 'compacted'; text: string } // the chat's session was replaced by this summary
   | { type: 'task_link'; task_id: string; title: string }
   | { type: 'review'; agent: string; review: Review }
   | { type: 'error'; message: string }
@@ -72,6 +85,21 @@ export type AgentEvent =
   | { type: 'timing'; text: string; summary: string }
   | { type: 'finished'; text: string; url: string; pr_state: 'open' | 'compare' }
   | { type: 'checkpoint'; id: string; files: string[]; restored?: boolean }
+
+// A message sent while the chat was busy, waiting to run.
+export type QueuedMessage = { prompt: string; images: number }
+
+export type ModelChoices = { default: string; choices: string[] }
+
+// An image pasted into the composer, not sent yet.
+export type ImageUpload = { media_type: string; data: string; url: string }
+
+export type Branch = { name: string; upstream: string | null; ahead: number; behind: number }
+export type BranchState = { current: string | null; branches: Branch[] }
+export type Commit = { sha: string; short: string; author: string; time: number; subject: string }
+
+// A scheduled task from config.yaml (times in epoch seconds; next_run null: not within a month).
+export type ScheduleInfo = { name: string; cron: string; repo: string; last_run: number | null; next_run: number | null }
 
 export type FileStatus = {
   path: string
@@ -95,6 +123,9 @@ export type AuthStatus = {
   error?: string
 }
 
+// Kinds of calls (approval reasons) that go ahead without asking; auto_approve allows all of them.
+export type ApprovalRules = { auto_approve: boolean; rules: string[] }
+
 export type UsageWindow = { utilization: number; resetsAt: number; status: string }
 
 export type Approval = {
@@ -102,6 +133,7 @@ export type Approval = {
   tool: string
   summary: string
   reason: string
+  rememberable: boolean // the user may always allow this kind of call (reason)
   conversation_id?: string
   task_id?: string
   workspace?: string

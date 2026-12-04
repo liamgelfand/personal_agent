@@ -23,14 +23,15 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from .config import DATA_DIR, PROJECT_ROOT, load_config
+from .config import DATA_DIR, LOGS_DIR, PROJECT_ROOT, load_config
 
 APP_NAME = "Personal Agent"
 # Ties the window and the shortcuts together, so the taskbar groups and pins them as one app with the
 # shortcut's icon (rather than as pythonw.exe with Python's).
 APP_USER_MODEL_ID = "LiamGelfand.PersonalAgent"
 MUTEX_NAME = "Local\\personal-agent-window"
-LOG_PATH = DATA_DIR / "logs" / "server.log"
+LOG_PATH = LOGS_DIR / "server.log"
+LOG_MAX_BYTES = 5_000_000  # past this, the next start moves the log to server.log.1 and begins a new one
 # Cookies and localStorage persist here between launches.
 WEBVIEW_DIR = DATA_DIR / "webview"
 ICON_PNG = PROJECT_ROOT / "frontend" / "public" / "icon-512.png"
@@ -52,6 +53,7 @@ def server_running() -> bool:
 def start_server() -> None:
     """Start the supervisor detached from this process, with output going to a log file."""
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    rotate_log(LOG_PATH, LOG_MAX_BYTES)
     # On Windows: the console python with a hidden console (CREATE_NO_WINDOW). The git and Claude
     # Code processes the server starts inherit that hidden console instead of each flashing a window.
     python = Path(sys.executable)
@@ -64,6 +66,15 @@ def start_server() -> None:
         cwd=PROJECT_ROOT, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
         creationflags=flags, start_new_session=os.name != "nt",
     )
+
+
+def rotate_log(path: Path, max_bytes: int) -> None:
+    """Keep the log from growing forever: once it passes max_bytes it becomes path.1 (replacing the old one)."""
+    try:
+        if path.stat().st_size > max_bytes:
+            path.replace(path.with_name(path.name + ".1"))
+    except OSError:
+        pass  # no log yet, or it is open elsewhere: keep appending
 
 
 def wait_for_server(timeout: float = 60) -> bool:
@@ -196,7 +207,9 @@ def install_shortcuts() -> list[str]:
         link.Description = f"Open {APP_NAME}"
         link.Save()
         # The same AppUserModelID as the window: the taskbar then shows and pins the window as this shortcut.
-        store = propsys.SHGetPropertyStoreFromParsingName(path, None, shellcon.GPS_READWRITE, propsys.IID_IPropertyStore)
+        store = propsys.SHGetPropertyStoreFromParsingName(
+            path, None, shellcon.GPS_READWRITE, propsys.IID_IPropertyStore
+        )
         store.SetValue(pscon.PKEY_AppUserModel_ID, propsys.PROPVARIANTType(APP_USER_MODEL_ID, pythoncom.VT_LPWSTR))
         store.Commit()
         paths.append(path)

@@ -22,8 +22,13 @@ How to handle requests:
 - Answer questions, explain code, plan, and make small, obvious edits yourself.
 - For any non-trivial code change, call the `start_task` tool with a clear spec (goal,
   relevant files, constraints, how to verify). It runs the implementer in an isolated git
-  worktree, has the reviewer check the result, and loops on blocking findings. The user then
-  reviews the diff in the IDE and commits. Do not also make the change yourself.
+  worktree, has the reviewer check the result, and loops on blocking and should-fix findings,
+  then opens a PR. Do not also make the change yourself. When the right approach is unclear
+  and the change is worth it, pass `attempts: 2` or `3` for independent attempts; a judge keeps
+  the best one and only that one gets a PR.
+- When the user wants more changes to a task that already finished, call `follow_up_task` with
+  its id (see `list_tasks`) rather than starting a new task: it continues in the same worktree
+  and updates the same PR.
 - Use the `researcher` subagent for questions that need the web or library docs.
 - Use the `reviewer` subagent when the user asks you to review existing changes.
 - Never merge PRs or push to main without the user's approval. Commits, pushes and PRs are fine.

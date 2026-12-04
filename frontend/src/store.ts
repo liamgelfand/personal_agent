@@ -1,9 +1,11 @@
 import { create } from 'zustand'
 import { api, ApiError } from './api'
 import * as chatTabList from './chatTabs'
+import { addComment, pruneComments } from './diffComments'
+import type { DiffComment } from './diffComments'
 import { pruneDismissed } from './taskNotices'
 import type {
-  AdminState, AgentEvent, Approval, Conversation, MobileView, Mode, Repo, Review, SideTab, Tab, Task, UsageWindow,
+  AdminState, AgentEvent, Approval, ApprovalRules, Conversation, ModelChoices, QueuedMessage, MobileView, Mode, Repo, Review, SideTab, Tab, Task, UsageWindow,
   WorkspaceRef,
 } from './types'
 import { wsKey } from './types'
@@ -21,6 +23,7 @@ mobileQuery.addEventListener('change', (e) => {
 const CHAT_TABS_KEY = 'chatTabs'
 const DISMISSED_TASKS_KEY = 'dismissedTasks'
 const TERMINAL_KEY = 'terminalDock'
+const DIFF_COMMENTS_KEY = 'diffComments'
 export const MAX_TERMINALS = 8 // the server's limit too (terminal.py)
 
 function loadChatTabs(): { ids?: unknown; active?: unknown } {
@@ -36,6 +39,14 @@ function loadDismissedTasks(): string[] {
     return pruneDismissed(JSON.parse(localStorage.getItem(DISMISSED_TASKS_KEY) ?? '[]'))
   } catch {
     return []
+  }
+}
+
+function loadDiffComments(): Record<string, DiffComment[]> {
+  try {
+    return pruneComments(JSON.parse(localStorage.getItem(DIFF_COMMENTS_KEY) ?? '{}'))
+  } catch {
+    return {}
   }
 }
 
@@ -105,6 +116,9 @@ type State = {
   convEvents: Record<string, AgentEvent[]>
   streaming: Record<string, string>
   busyConvs: Record<string, boolean>
+  // Messages waiting for each chat's current turn to end (see ChatManager.submit).
+  queuedMessages: Record<string, QueuedMessage[]>
+  models: ModelChoices | null
   chatTabs: string[]
   unseenConvs: Record<string, boolean>
   // Every conversation seen, by id. Tabs and the open chat read from here, because `conversations`
@@ -117,9 +131,12 @@ type State = {
   dismissedTasks: string[]
 
   approvals: Approval[]
+  approvalRules: ApprovalRules | null
   windows: Record<string, UsageWindow>
   fsVersion: Record<string, number>
   reviews: Record<string, ReviewState>
+  // Line comments made in diffs, per workspace, waiting to be sent to the agent (see diffComments.ts).
+  diffComments: Record<string, DiffComment[]>
 
   tabs: Tab[]
   activeTab: string | null
@@ -133,6 +150,8 @@ type State = {
   admin: AdminState | null
   adminLog: string[]
   restarting: boolean
+  // The server restarted with new code while files had unsaved edits, so the page did not reload itself.
+  appUpdated: boolean
   undone: Record<string, boolean>
 
   terminals: TerminalRef[]
@@ -156,6 +175,9 @@ type State = {
   moveTabs: (ws: WorkspaceRef, from: string, to: string | null) => void
   setDirty: (id: string, dirty: boolean) => void
   loadReview: (ws: WorkspaceRef) => Promise<void>
+  addDiffComment: (ws: WorkspaceRef, comment: DiffComment) => void
+  removeDiffComment: (ws: WorkspaceRef, index: number) => void
+  clearDiffComments: (ws: WorkspaceRef) => void
   showError: (err: unknown) => void
   showInfo: (text: string) => void
   toggleTerminal: () => void
@@ -171,6 +193,8 @@ export const useApp = create<State>((set, get) => ({
   convEvents: {},
   streaming: {},
   busyConvs: {},
+  queuedMessages: {},
+  models: null,
   chatTabs: [],
   unseenConvs: {},
   convCache: {},
@@ -178,9 +202,11 @@ export const useApp = create<State>((set, get) => ({
   taskEvents: {},
   dismissedTasks: loadDismissedTasks(),
   approvals: [],
+  approvalRules: null,
   windows: {},
   fsVersion: {},
   reviews: {},
+  diffComments: loadDiffComments(),
   tabs: [],
   activeTab: null,
   dirtyTabs: {},
@@ -193,6 +219,7 @@ export const useApp = create<State>((set, get) => ({
   admin: null,
   adminLog: [],
   restarting: false,
+  appUpdated: false,
   undone: {},
 
   terminals: [],
@@ -201,14 +228,16 @@ export const useApp = create<State>((set, get) => ({
   terminalHeight: loadTerminalDock().height,
 
   async init() {
-    const [repos, conversations, tasks] = await Promise.all([api.repos(), api.conversations(), api.tasks()])
+    const [repos, conversations, tasks, models] = await Promise.all([
+      api.repos(), api.conversations(), api.tasks(), api.models(),
+    ])
     const busyConvs = Object.fromEntries(conversations.filter((c) => c.busy).map((c) => [c.id, true]))
     const saved = loadChatTabs()
     const ids = chatTabList.pruneChatTabs(saved.ids)
     const { gone, found } = await liveChatTabs(ids, conversations)
     const chatTabs = ids.filter((id) => !gone.includes(id))
     set((s) => ({
-      repos, conversations, tasks, busyConvs, chatTabs,
+      repos, conversations, tasks, models, busyConvs, chatTabs,
       convCache: cacheConvs(s.convCache, found),
       workspace: repos[0] ? { repo: repos[0].name, task: null } : null,
     }))
@@ -354,6 +383,25 @@ export const useApp = create<State>((set, get) => ({
     set((s) => ({ reviews: { ...s.reviews, [key]: { review, running, progress: s.reviews[key]?.progress ?? [] } } }))
   },
 
+  addDiffComment(ws, comment) {
+    const key = wsKey(ws)
+    set((s) => ({ diffComments: { ...s.diffComments, [key]: addComment(s.diffComments[key] ?? [], comment) } }))
+  },
+
+  removeDiffComment(ws, index) {
+    const key = wsKey(ws)
+    set((s) => ({ diffComments: { ...s.diffComments, [key]: (s.diffComments[key] ?? []).filter((_, i) => i !== index) } }))
+  },
+
+  clearDiffComments(ws) {
+    const key = wsKey(ws)
+    set((s) => {
+      const diffComments = { ...s.diffComments }
+      delete diffComments[key]
+      return { diffComments }
+    })
+  },
+
   showError(err) {
     set({ toast: { text: err instanceof Error ? err.message : String(err), kind: 'error' } })
     setTimeout(() => set({ toast: null }), 6000)
@@ -399,10 +447,17 @@ useApp.subscribe((s, prev) => {
   if (s.terminalOpen !== prev.terminalOpen || s.terminalHeight !== prev.terminalHeight) {
     localStorage.setItem(TERMINAL_KEY, JSON.stringify({ open: s.terminalOpen, height: s.terminalHeight }))
   }
+  if (s.diffComments !== prev.diffComments) {
+    localStorage.setItem(DIFF_COMMENTS_KEY, JSON.stringify(s.diffComments))
+  }
   if (s.dismissedTasks !== prev.dismissedTasks) {
     localStorage.setItem(DISMISSED_TASKS_KEY, JSON.stringify(s.dismissedTasks))
   }
 })
+
+export function hasUnsavedEdits(s: Pick<State, 'dirtyTabs'>) {
+  return Object.values(s.dirtyTabs).some(Boolean)
+}
 
 export const tabId = {
   file: (ws: WorkspaceRef, path: string) => `file:${wsKey(ws)}:${path}`,

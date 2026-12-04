@@ -30,8 +30,22 @@ build-backend = "uv_build"
 dev = [
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1",
+    "ruff>=0.17.6",
 ]
 
 [tool.pytest.ini_options]
+# Only our suite: data/ holds scratch projects whose files pytest would otherwise collect.
+testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+# pycodestyle, pyflakes, import order, bugbear, pyupgrade
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/personal_agent/remote.py" = ["E501"]  # the sign-in page's inline HTML and CSS

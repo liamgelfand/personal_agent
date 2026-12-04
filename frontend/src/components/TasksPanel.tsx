@@ -1,12 +1,10 @@
 import { ExternalLink, GitBranch, GitMerge, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from '../api'
+import { openExternal, openUrl, reserveTab } from '../links'
 import { tabId, useApp } from '../store'
-import { taskNotices } from '../taskNotices'
-import type { Task, TaskStatus } from '../types'
-import { openExternal, openUrl, reserveTab } from './ExternalLink'
-
-export const ACTIVE_STATUSES = new Set<TaskStatus>(['queued', 'implementing', 'reviewing', 'fixing'])
+import { ACTIVE_STATUSES, SETTLED_STATUSES, useTaskNotices } from '../tasks'
+import type { ScheduleInfo, Task, TaskStatus } from '../types'
 
 export function StatusDot({ status }: { status: TaskStatus }) {
   const tone = ACTIVE_STATUSES.has(status) ? 'live'
@@ -18,13 +16,6 @@ export function StatusDot({ status }: { status: TaskStatus }) {
       {status}
     </span>
   )
-}
-
-// Finished tasks (any repo) that still need a look, until dismissed. The Tasks tab shows their count.
-export function useTaskNotices() {
-  const tasks = useApp((s) => s.tasks)
-  const dismissed = useApp((s) => s.dismissedTasks)
-  return taskNotices(tasks, dismissed)
 }
 
 function TaskNotices() {
@@ -68,6 +59,81 @@ function TaskNotices() {
   )
 }
 
+const REVIEW_LABEL: Record<NonNullable<Task['pr_review']>, string> = {
+  APPROVED: 'Approved',
+  CHANGES_REQUESTED: 'Changes requested',
+  REVIEW_REQUIRED: 'Review required',
+}
+
+// The PR's CI and review state on GitHub, kept current by the server's PR sync.
+function PullRequestState({ task }: { task: Task }) {
+  const checks = task.pr_checks
+  if (task.pr_state !== 'open' || (!checks && !task.pr_review && !task.pr_comments)) return null
+  const tone = checks?.state === 'passing' ? 'ok' : checks?.state === 'failing' ? 'danger' : 'live'
+  return (
+    <div className="task-meta small">
+      {checks && (
+        <span className="status" title={checks.failed.length ? `Failed: ${checks.failed.join(', ')}` : undefined}>
+          <span className={`dot ${tone}`} />
+          CI {checks.state}
+        </span>
+      )}
+      {task.pr_review && <span>· {REVIEW_LABEL[task.pr_review]}</span>}
+      {task.pr_comments > 0 && <span>· {task.pr_comments} comment{task.pr_comments > 1 ? 's' : ''}</span>}
+    </div>
+  )
+}
+
+// Best-of-N: which attempt this is, and whether the judge kept it.
+function AttemptBadge({ task }: { task: Task }) {
+  if (!task.group_id || !task.attempt) return null
+  const verdict = task.chosen === 1 ? ' · chosen' : task.chosen === 0 ? ' · not chosen' : ''
+  return <span className={`tag ${task.chosen === 1 ? 'ok' : ''}`}>Attempt {task.attempt}{verdict}</span>
+}
+
+// config.yaml's scheduled tasks for this repo: when each runs next, and a way to run one now.
+function Schedules({ repo }: { repo: string }) {
+  const showError = useApp((s) => s.showError)
+  const showInfo = useApp((s) => s.showInfo)
+  const [schedules, setSchedules] = useState<ScheduleInfo[]>([])
+
+  useEffect(() => {
+    api.schedules().then(setSchedules, showError)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const mine = schedules.filter((s) => s.repo === repo)
+  if (!mine.length) return null
+
+  async function runNow(name: string) {
+    try {
+      await api.runSchedule(name)
+      showInfo(`Started ${name}`)
+      setSchedules(await api.schedules())
+    } catch (e) {
+      showError(e)
+    }
+  }
+
+  return (
+    <section>
+      <h3 className="section-title">Scheduled</h3>
+      {mine.map((s) => (
+        <div key={s.name} className="change-row" title={`cron: ${s.cron}`}>
+          <span className="change-path">
+            <span>{s.name}</span>
+            <span className="dir">
+              {s.next_run ? `next ${new Date(s.next_run * 1000).toLocaleString()}` : 'not within a month'}
+            </span>
+          </span>
+          <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+            <button className="text-btn" onClick={() => runNow(s.name)}>Run now</button>
+          </span>
+        </div>
+      ))}
+    </section>
+  )
+}
+
 export function TasksPanel({ repo }: { repo: string }) {
   const tasks = useApp((s) => s.tasks).filter((t) => t.repo === repo && t.status !== 'discarded')
   const workspace = useApp((s) => s.workspace)
@@ -108,6 +174,16 @@ export function TasksPanel({ repo }: { repo: string }) {
     }
   }
 
+  // Hand the PR's review comments or failing checks back to the task as a follow-up.
+  async function handBack(t: Task, what: 'review' | 'checks') {
+    try {
+      await (what === 'review' ? api.addressReview(t.id) : api.fixChecks(t.id))
+      showInfo(what === 'review' ? 'The task is addressing the review' : 'The task is fixing the checks')
+    } catch (e) {
+      showError(e)
+    }
+  }
+
   async function discard(t: Task) {
     if (!confirm(`Discard "${t.title}"? This deletes its worktree and the branch ${t.branch}.`)) return
     if (workspace?.task === t.id) setWorkspace({ repo: t.repo, task: null })
@@ -117,6 +193,18 @@ export function TasksPanel({ repo }: { repo: string }) {
   return (
     <div className="panel-body">
       <TaskNotices />
+      <Schedules repo={repo} />
+      {tasks.some((t) => t.pr_state === 'open') && (
+        <div className="pad">
+          <button
+            className="btn sm"
+            onClick={() => api.syncPullRequests().then(() => showInfo('Checked the pull requests'), showError)}
+            title="Check the tasks' pull requests on GitHub now (otherwise every few minutes)"
+          >
+            Check PRs now
+          </button>
+        </div>
+      )}
       {tasks.length === 0 && (
         <p className="pad faint small">
           No tasks. Describe a change in a chat linked to this repo and the agent starts a task in its own git worktree.
@@ -133,9 +221,11 @@ export function TasksPanel({ repo }: { repo: string }) {
               <GitBranch size={12} />
               <span className="ellipsis mono" title={t.branch}>{t.branch}</span>
             </div>
+            <AttemptBadge task={t} />
             {t.error && <div className="error-text small">{t.error}</div>}
             {t.timing && <div className="faint small" title="Time per phase">{t.timing}</div>}
             {t.finish_error && !merged && <div className="warn-text small">{t.finish_error}</div>}
+            <PullRequestState task={t} />
             <div className="task-actions">
               <button className="btn sm" onClick={() => openTab({ id: tabId.task(t.id), kind: 'task', taskId: t.id })}>
                 Log
@@ -171,6 +261,16 @@ export function TasksPanel({ repo }: { repo: string }) {
                 >
                   {t.pr_state === 'compare' ? 'Compare page' : 'Pull request'} <ExternalLink size={12} />
                 </a>
+              )}
+              {SETTLED_STATUSES.has(t.status) && t.pr_state === 'open' && t.pr_checks?.state === 'failing' && (
+                <button className="btn sm" onClick={() => handBack(t, 'checks')} title="Have the task find out why CI failed and fix it">
+                  Fix CI
+                </button>
+              )}
+              {SETTLED_STATUSES.has(t.status) && t.pr_state === 'open' && t.pr_comments > 0 && (
+                <button className="btn sm" onClick={() => handBack(t, 'review')} title="Have the task work through the PR's review comments">
+                  Address review
+                </button>
               )}
               {!active && !merged && <button className="btn sm danger" onClick={() => discard(t)} disabled={opening[t.id]}>Discard</button>}
             </div>

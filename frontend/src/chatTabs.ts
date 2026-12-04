@@ -1,4 +1,4 @@
-// Open chat tabs: pure list logic, kept free of imports so tests/test_chat_tabs.py can run it under Node.
+// Open chat tabs: pure list logic, free of imports so it is easy to test (chatTabs.test.ts).
 
 export type ChatTabs = { ids: string[]; active: string | null }
 

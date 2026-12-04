@@ -1,7 +1,7 @@
 // One WebSocket for all live events (see src/personal_agent/server.py). Reconnects on drop.
 import { notify } from './notify'
-import { useApp } from './store'
-import type { AdminState, AgentEvent, Approval, Conversation, Review, Task } from './types'
+import { hasUnsavedEdits, useApp } from './store'
+import type { AdminState, AgentEvent, Approval, ApprovalRules, Conversation, QueuedMessage, Review, Task } from './types'
 
 type ServerEvent = { type: string; [key: string]: unknown }
 
@@ -10,7 +10,7 @@ let retry = 0
 
 const PERSISTED = new Set([
   'user', 'text', 'tool', 'result', 'task_link', 'review', 'error', 'warning', 'stopped', 'resumed', 'checkpoint',
-  'finished',
+  'finished', 'compacted',
 ])
 
 function append(map: Record<string, AgentEvent[]>, key: string, event: AgentEvent) {
@@ -44,6 +44,9 @@ function handle(e: ServerEvent) {
           notify('Agent replied', s.conversations.find((c) => c.id === conv)?.title ?? 'Chat', conv)
         }
       }
+      return
+    case 'chat_queue':
+      if (conv) set({ queuedMessages: { ...s.queuedMessages, [conv]: e.queue as QueuedMessage[] } })
       return
     case 'conversation_updated': {
       const c = e.conversation as Conversation
@@ -81,6 +84,9 @@ function handle(e: ServerEvent) {
         notify('Approval needed', `The agent wants to ${e.reason}.`, e.id as string)
       }
       return
+    case 'approval_rules':
+      set({ approvalRules: e as unknown as ApprovalRules })
+      return
     case 'approval_resolved':
       set({ approvals: s.approvals.filter((a) => a.id !== e.id) })
       return
@@ -90,11 +96,15 @@ function handle(e: ServerEvent) {
       return
     }
     case 'hello': {
-      // A new boot id after a reconnect means the server restarted, possibly with new code.
+      // A new boot id after a reconnect means the server restarted, possibly with new code. Reload into
+      // it, unless that would throw away unsaved edits: then ask (AdminBar) and carry on with this page.
       const admin = e as unknown as AdminState
       if (s.admin && s.admin.boot_id !== admin.boot_id) {
-        location.reload()
-        return
+        if (!hasUnsavedEdits(s)) {
+          location.reload()
+          return
+        }
+        set({ appUpdated: true })
       }
       // Events may have been missed while disconnected (e.g. a phone asleep). Pending approvals are
       // re-sent right after this message, so start that list fresh and re-fetch everything else.

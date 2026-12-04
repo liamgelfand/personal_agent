@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import os
 import re
 import shutil
@@ -27,6 +28,15 @@ EXCLUDED_DIRS = {WORKTREES_DIR.resolve(), (DATA_DIR / "checkpoints").resolve()}
 
 class WorkspaceError(Exception):
     pass
+
+
+class FileConflict(WorkspaceError):
+    """The file changed on disk since the editor read it (usually an agent edited it)."""
+
+
+def content_version(data: bytes) -> str:
+    """Identifies a file's contents, so a save can tell whether the file changed since it was read."""
+    return hashlib.sha256(data).hexdigest()[:16]
 
 
 @dataclass
@@ -113,7 +123,8 @@ def _is_empty(path: Path) -> bool:
 
 def _walk(root: Path, known: set[str], budget: int) -> tuple[list[str], list[str], bool]:
     """Files under root not in `known`, up to `budget`, in sorted order (so a cut is deterministic),
-    and the empty directories passed. Skips excluded and symlinked dirs and `.git` link files (worktrees, submodules)."""
+    and the empty directories passed. Skips excluded and symlinked dirs and `.git` link files
+    (worktrees, submodules)."""
     excluded_names = {d.name for d in EXCLUDED_DIRS}
     files: list[str] = []
     empty_dirs: list[str] = []
@@ -185,28 +196,41 @@ def _search(root: Path, files: list[str], pattern: re.Pattern, literal: bool) ->
 
 
 def read_file(ws: Workspace, rel: str) -> dict:
+    """The file's text plus its `version`, which write_file uses to detect a conflicting change."""
     path = ws.resolve(rel)
     if not path.is_file():
         raise WorkspaceError(f"not a file: {rel}")
     size = path.stat().st_size
+    result = {"path": rel, "binary": False, "too_large": False, "size": size, "content": "", "version": None}
     if size > MAX_FILE_BYTES:
-        return {"path": rel, "binary": False, "too_large": True, "size": size, "content": ""}
+        return {**result, "too_large": True}
     data = path.read_bytes()
     if b"\0" in data[:8000]:
-        return {"path": rel, "binary": True, "too_large": False, "size": size, "content": ""}
-    return {"path": rel, "binary": False, "too_large": False, "size": size, "content": data.decode("utf-8", errors="replace")}
+        return {**result, "binary": True}
+    return {**result, "content": data.decode("utf-8", errors="replace"), "version": content_version(data)}
 
 
-def write_file(ws: Workspace, rel: str, content: str) -> None:
+def write_file(ws: Workspace, rel: str, content: str, expected_version: str | None = None) -> str:
+    """Save `content`; returns the file's new version.
+
+    With `expected_version` (from read_file), refuses with FileConflict when the file on disk is no
+    longer that version, so a save never silently overwrites someone else's change. Without it, the
+    save overwrites whatever is there.
+    """
     ws.require_write()
     path = ws.resolve(rel)
     if _is_git_metadata(ws, path):  # a worktree's .git link file or git internals
         raise WorkspaceError(f"{rel} is git metadata")
+    existing = path.read_bytes() if path.is_file() else None
+    if expected_version is not None and (existing is None or content_version(existing) != expected_version):
+        raise FileConflict(f"{rel} changed on disk since it was opened")
     path.parent.mkdir(parents=True, exist_ok=True)
     # Keep the file's existing line endings so saving doesn't rewrite every line.
-    if path.is_file() and b"\r\n" in path.read_bytes()[:8000]:
+    if existing is not None and b"\r\n" in existing[:8000]:
         content = content.replace("\r\n", "\n").replace("\n", "\r\n")
-    path.write_bytes(content.encode("utf-8"))
+    data = content.encode("utf-8")
+    path.write_bytes(data)
+    return content_version(data)
 
 
 def _entry(ws: Workspace, rel: str) -> Path:
@@ -269,22 +293,12 @@ def rename_entry(ws: Workspace, rel: str, new_rel: str) -> None:
         raise WorkspaceError(f"could not rename {rel}: {exc.strerror or exc}") from exc
 
 
-def _is_junction(path: Path) -> bool:
-    """A Windows directory junction, which is_symlink() misses and rmtree refuses."""
-    if os.name != "nt" or path.is_symlink():
-        return False
-    try:
-        return bool(path.lstat().st_file_attributes & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
-    except (OSError, AttributeError):
-        return False
-
-
 def delete_entry(ws: Workspace, rel: str) -> None:
     """Delete a file, symlink, or directory with everything in it."""
     ws.require_write()
     path = _entry(ws, rel)
     try:
-        if _is_junction(path):
+        if gitops.is_junction(path):
             path.rmdir()  # remove the link, not what it points to
         elif path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)

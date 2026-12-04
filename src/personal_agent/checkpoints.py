@@ -7,6 +7,7 @@ through Bash are not captured.
 from __future__ import annotations
 
 import json
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -95,6 +96,26 @@ class Checkpoints:
                 (checkpoint.id, conversation_id, json.dumps(files), time.time()),
             )
         return {"id": checkpoint.id, "files": [f["path"] for f in files]}
+
+    def forget(self, conversation_id: str) -> None:
+        """Delete a conversation's checkpoints and their saved files (when the conversation is deleted)."""
+        rows = self.db.execute("SELECT id FROM checkpoints WHERE conversation_id = ?", (conversation_id,))
+        ids = [r["id"] for r in rows]
+        with self.db:
+            self.db.execute("DELETE FROM checkpoints WHERE conversation_id = ?", (conversation_id,))
+        for checkpoint_id in ids:
+            shutil.rmtree(CHECKPOINT_DIR / checkpoint_id, ignore_errors=True)
+
+    def prune(self) -> None:
+        """Drop checkpoints whose conversation is gone, and saved folders no checkpoint refers to."""
+        with self.db:
+            self.db.execute(
+                "DELETE FROM checkpoints WHERE conversation_id NOT IN (SELECT id FROM conversations)"
+            )
+        known = {r["id"] for r in self.db.execute("SELECT id FROM checkpoints")}
+        for folder in CHECKPOINT_DIR.iterdir():
+            if folder.is_dir() and folder.name not in known:
+                shutil.rmtree(folder, ignore_errors=True)
 
     def restored_ids(self, ids: list[str]) -> set[str]:
         if not ids:

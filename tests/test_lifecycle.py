@@ -95,3 +95,17 @@ def test_run_does_not_stop_while_a_window_is_connected(monkeypatch):
 
     asyncio.run(main())
     assert stopped == []
+
+
+def test_rotate_log_keeps_one_old_copy(tmp_path):
+    from personal_agent.launcher import rotate_log
+
+    log = tmp_path / "server.log"
+    rotate_log(log, 10)  # no log yet: nothing to do
+    log.write_text("short")
+    rotate_log(log, 10)
+    assert log.read_text() == "short"
+    log.write_text("x" * 20)
+    (tmp_path / "server.log.1").write_text("older")
+    rotate_log(log, 10)
+    assert not log.exists() and (tmp_path / "server.log.1").read_text() == "x" * 20

@@ -5,10 +5,11 @@ Built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overvi
 runs on your Claude subscription login (Pro or Max), so it costs nothing beyond your plan.
 
 - **Orchestrator** chats with you, answers questions, makes small edits, and starts tasks.
-- **Tasks** run a fixed pipeline in an isolated git worktree: implementer, then reviewer, then a
-  fix and re-review only while blocking or should-fix findings remain (`max_review_rounds`, default 2). The
-  worktree shares the main checkout's `node_modules`. Changes stay uncommitted so you review the
-  diff and commit yourself.
+- **Tasks** run a fixed pipeline in an isolated git worktree, branched from the repo's default branch
+  (origin's, after a fetch): implementer, then reviewer, then a fix and re-review only while blocking or
+  should-fix findings remain (`max_review_rounds`, default 2). The worktree shares the main checkout's
+  `node_modules`. A task that passes review is committed, pushed to its own branch and opened as a PR;
+  nothing is ever merged for you.
 - **Reviewer** checks any uncommitted changes on request and pins its findings to diff lines.
 - **Researcher** answers questions from the web and library docs.
 
@@ -73,13 +74,34 @@ http://127.0.0.1:5173.
 - **Modes**: **Chat** mode reads and discusses only (no file edits, no shell, no tasks).
   **Agent** mode can edit files, run commands, and start tasks.
 - **@mentions**: type `@`, pick a project, then a file, to attach its contents.
+- **Images**: paste or drop screenshots into the composer (up to 5 per message).
+- **While it works**: messages you send are queued and run when the current turn ends; Stop drops
+  the queue. Each chat can run on its own model (the picker above the chat), and shows how full its
+  context window is and what it has cost. **Compact** (the archive button) has the agent continue
+  from a summary of the chat instead of its whole history, freeing up the context window.
 - **Undo**: every Agent-mode turn that edited files can be undone from the transcript.
 - **Quick open and search**: `Ctrl+P` jumps to a file; `Ctrl+Shift+F` searches the repo.
-- **Changes**: side-by-side diffs, stage, unstage, discard, commit, and "Request review".
+- **Changes**: side-by-side diffs, stage, unstage, discard, commit, and "Request review". In an
+  unstaged diff the right side is the file itself: revert a hunk with its arrow (or edit it) and save
+  with Ctrl+S. Right-click a line and choose **Comment for the agent** (Ctrl+Alt+M) to collect
+  comments; **Send** hands them to the task (as a follow-up) or, in a main checkout, to the open chat.
+  The top of the panel switches or creates branches and fetches, pulls (fast-forward only) and
+  pushes the current branch; **History** lists recent commits with their changed files.
 - **Tasks**: follow a task's log, open its worktree, stop it, merge it into your checkout,
-  open a pull request, or discard it.
+  open a pull request, or discard it. Under a finished task's log, ask it for more: it continues
+  in the same worktree, is reviewed again, and pushes to the same PR (the orchestrator can do this
+  too, with `follow_up_task`). At most `max_parallel_tasks` tasks (default 2) work at once; the
+  rest wait in a queue. Before anything is pushed, the added lines are scanned for credentials
+  (private keys, GitHub/AWS/Anthropic/OpenAI/Slack/Google/Stripe keys); a hit stops the push.
+- **Best of N**: for a change where the approach is unclear, ask for 2 or 3 attempts (the
+  orchestrator's `start_task` takes `attempts`). Each runs as its own task; once all have finished,
+  a read-only judge compares their diffs and reviews, and only the chosen one gets a PR.
+- **Pull requests**: every `pr_sync_minutes` (default 5) the server checks task PRs on GitHub. A PR
+  merged there retires its task and removes the worktree; the task card shows CI and review state,
+  and **Fix CI** / **Address review** hand failing checks or review comments back to the task.
 - **Approvals**: commits, pushes, package installs, and similar commands pause the agent until
-  you allow or deny them.
+  you allow or deny them. **Always allow** stops asking for that kind of action; the shield button
+  in the top bar lists what you allowed and takes it back.
 - **Terminal**: ``Ctrl+` `` or the terminal button in the top bar opens a docked shell under the
   editor, with tabs for up to 8 terminals and a draggable height. A new terminal starts in the
   project selected in the top bar (in its task worktree if one is selected).
@@ -93,6 +115,16 @@ See `config.example.yaml` for every option: the workspace and repos, models per 
 remote access, and notifications. Set `workspace` to the folder holding your projects: every
 folder in it becomes a project the agents can read and change, with no per-repo access levels.
 
+### Agents' settings, MCP servers and schedules
+
+- `agents.user_settings: true` also loads your user-level Claude Code settings (`~/.claude`) into
+  every agent. Off by default, because your personal hooks and permissions then apply to them too.
+- `agents.mcp_servers` gives Agent-mode chats extra MCP servers. Each server's tools ask for approval
+  (**Always allow** trusts one server).
+- `schedules` start tasks at cron times, e.g. a weekly dependency update. They run while the server
+  runs; a run missed while it was stopped happens once at the next start (within 7 days). The Tasks
+  panel lists them with their next time and **Run now**.
+
 ### Billing
 
 `billing: subscription` (the default) removes `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`
@@ -105,10 +137,17 @@ A guard runs before every tool call. In Agent mode, agents can read and edit fil
 start tasks in every project. Chat mode is read-only everywhere. Files outside the workspace and
 the listed repos are blocked.
 
-Always blocked: force-push, pushing to main/master, `git reset --hard`, `git clean -f`,
-`gh repo delete`, and the PowerShell tool. Always needs approval: merging a PR.
-With `auto_approve: false` also: `git commit`, `git push`, `gh pr/issue create|edit|comment`,
-package installs, `curl | sh`, `docker`.
+Always blocked: force-push (including `+refspec`), pushing to main/master, `git reset --hard`,
+`git clean -f`, `gh repo delete`, the PowerShell tool, and this app's private data (`data/`: the
+remote access token, database, checkpoints, browser profile; logs stay readable).
+
+Always needs approval, even with `auto_approve`: merging a PR; editing `config.yaml`, `.env` or
+`guards.py`; and outside a task worktree, commands that throw away uncommitted work (`git checkout --`,
+`git restore`, `git stash drop`, `git branch -D`, ...), which Undo can't bring back.
+
+Needs approval unless `auto_approve` is on or you chose **Always allow** for that kind: `git commit`,
+`git push`, `gh pr/issue create|edit|comment`, package installs, `curl | sh`, `docker`, and edits to
+this app's own code (`src/personal_agent/`, `agents/`).
 Bash in writable workspaces can still reach anything your user account can, so this is a
 guardrail, not a sandbox. Only delegate repos you are comfortable with an agent changing.
 
@@ -150,7 +189,11 @@ offers to rebuild the UI and restart the server.
 ```
 agents/*.md                 specialist prompts (also usable by plain Claude Code: copy to ~/.claude/agents/)
 src/personal_agent/
-  server.py                 FastAPI routes, sign-in, and the WebSocket
+  server.py                 the FastAPI app: request checks, startup/shutdown, error handling
+  services.py               the shared long-lived parts (config, store, bus, managers) routes use
+  security.py               same-origin, loopback-host, proxy and sign-in checks
+  routes/                   HTTP and WebSocket routes, one module per area
+  procs.py                  running git / gh / claude with a deadline
   chat.py                   conversations: orchestrator turns, modes, @mentions, start_task tool
   tasks.py                  task pipeline in git worktrees, merge, pull requests
   review.py                 structured reviewer run
@@ -173,9 +216,13 @@ gitignored along with `config.yaml` and `.env`.
 ## Tests
 
 ```sh
+python -m uv run ruff check src tests
 python -m uv run pytest
-cd frontend && npm run typecheck   # seconds; `npm run build` takes minutes
+cd frontend && npm run typecheck && npm run lint && npm test   # seconds; `npm run build` takes minutes
 ```
+
+CI (`.github/workflows/ci.yml`) runs the same on every pull request: the backend on Windows and
+Linux, the frontend checks plus a production build.
 
 The tests run without a `config.yaml` (they use an empty one); set `PERSONAL_AGENT_CONFIG` to
 point the app at a config file somewhere else.
