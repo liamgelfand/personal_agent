@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import gitops, launcher, remote, terminal
+from . import gitops, launcher, lifecycle, remote, terminal
 from .admin import Admin, AdminError
 from .bus import Bus
 from .chat import ChatManager
@@ -59,6 +59,9 @@ tasks = TaskManager(config, store, bus)
 chats = ChatManager(config, store, bus, tasks, checkpoints)
 reviews_running: set[str] = set()
 terminals = Terminals()
+# Remote access means devices may connect at any time, so the server stays up for them.
+idle = (lifecycle.IdleTracker(config.idle_shutdown_minutes * 60)
+        if config.idle_shutdown_minutes and not config.remote.enabled else None)
 
 
 def flag_shutdown_on_signals() -> None:
@@ -89,7 +92,14 @@ async def lifespan(app: FastAPI):
     if config.remote.enabled:
         print(f"Remote access on. Access token: {remote.token()}  (also in {remote.TOKEN_PATH})", flush=True)
     watcher = asyncio.create_task(watch(config, bus, admin))
+    lifetime = asyncio.create_task(lifecycle.run(
+        idle, lifecycle.KeepAwake() if config.keep_awake else None,
+        working=lambda: any(_busy().values()),
+        connected=lambda: bool(bus.clients or terminals.sessions),
+        stop=stop_server,
+    ))
     yield
+    lifetime.cancel()
     watcher.cancel()
     await terminals.close_all()
     await tasks.shutdown()
@@ -127,6 +137,8 @@ async def guard_requests(request: Request, call_next):
         return JSONResponse({"detail": "unexpected host"}, status_code=403)
     if request.method != "GET" and not same_origin(request.headers.get("origin"), request.headers.get("host")):
         return JSONResponse({"detail": "forbidden origin"}, status_code=403)
+    if idle:
+        idle.touch()
     path = request.url.path
     if path not in PUBLIC_PATHS and not signed_in(request.cookies):
         if path.startswith("/api/"):
@@ -251,7 +263,15 @@ def usage() -> dict:
 # admin: apply changes to this app
 
 def _busy() -> dict:
-    return {"chats": len(chats.busy()), "tasks": len(tasks.running), "reviews": len(reviews_running)}
+    return {"chats": len(chats.busy()), "tasks": len(tasks.running), "reviews": len(reviews_running),
+            "builds": int(admin.building)}
+
+
+async def stop_server() -> None:
+    """Stop for good (the supervisor doesn't restart it). Tasks keep their status and resume next start."""
+    await terminals.close_all()
+    await tasks.shutdown()  # os._exit skips the lifespan, so end the pipelines here
+    await admin.shutdown()
 
 
 @app.get("/api/admin")
@@ -289,9 +309,7 @@ async def admin_shutdown(force: bool = False) -> dict:
     busy = _busy()
     if any(busy.values()) and not force:
         raise HTTPException(409, f"agents are running ({busy}); wait or force the shutdown")
-    await terminals.close_all()
-    await tasks.shutdown()  # as for restart; the tasks stay active and resume on the next start
-    await admin.shutdown()
+    await stop_server()
     return {"stopping": True}
 
 

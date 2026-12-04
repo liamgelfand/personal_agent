@@ -84,7 +84,12 @@ class Config(BaseModel):
     max_turns: int = 60
     # Review rounds per task. Another implement/review round only runs while blocking findings remain.
     max_review_rounds: int = Field(2, ge=1)
-    port: int = 8000
+    port: int = 8765
+    # Stop the background server after this many minutes with no app window open and no agent work
+    # running; opening the app starts it again. 0 keeps it running. Ignored while remote access is on.
+    idle_shutdown_minutes: float = Field(5, ge=0)
+    # While agents are working, keep Windows from going to sleep on its own (closing the lid still sleeps).
+    keep_awake: bool = True
     remote: Remote = Field(default_factory=Remote)
     notifications: Notifications = Field(default_factory=Notifications)
     terminal: TerminalSettings = Field(default_factory=TerminalSettings)

@@ -29,7 +29,12 @@ max_turns: 60
 # Review rounds per task. A fix + re-review only follows a review with blocking findings;
 # should_fix and nit findings are listed in the review without another round.
 max_review_rounds: 2
-port: 8000
+port: 8765
+# Closing the app window leaves the server running so agents can finish. It stops itself after this
+# many minutes with no window open and no agent work running (0 = never; ignored with remote access on).
+idle_shutdown_minutes: 5
+# While agents are working, keep Windows from going to sleep on its own. Closing the lid still sleeps.
+keep_awake: true
 
 # subscription: always bill agent runs to your claude.ai plan (API keys in the environment are ignored)
 # api: allow ANTHROPIC_API_KEY, billed to your Claude Platform account

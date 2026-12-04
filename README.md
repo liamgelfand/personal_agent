@@ -49,9 +49,13 @@ the background (no terminal; output goes to `data/logs/server.log`) if it isn't 
 then opens the app maximized in its own window (pywebview on Edge WebView2, which Windows 11
 includes). Right-click its taskbar button and choose "Pin to taskbar" to keep it there with its
 own icon. Opening it again while the window is open brings that window to the front. Closing the
-window leaves the server running so agents keep working. To stop the server:
+window leaves the server running so agents keep working; once no window is open and no agent work
+is running, it stops itself after `idle_shutdown_minutes` (default 5, `0` keeps it running, and it
+always stays up while remote access is on). While agents are working it also keeps Windows from
+going to sleep on its own (`keep_awake`); closing the lid still sleeps, which pauses everything
+until you wake the computer. To stop the server right away:
 `python -m uv run python -m personal_agent.launcher --stop`. To open the app in a browser tab
-instead, add `--tab`.
+instead, add `--tab`. The server listens on port 8765 (`port` in `config.yaml`).
 
 Rerun `--install-shortcut` after moving the project: the shortcut and the window share an
 AppUserModelID (`LiamGelfand.PersonalAgent`), which is how the taskbar pins the window as this app.
