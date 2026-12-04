@@ -442,7 +442,7 @@ class TaskManager:
                     ws.path, lambda links, command: self._unlinked(ws.task_id, links, command)
                 ),
             ]},
-            setting_sources=["project"],
+            setting_sources=self.config.agents.setting_sources,
             settings=NO_ATTRIBUTION,
             max_turns=self.config.max_turns,
             resume=session_id,

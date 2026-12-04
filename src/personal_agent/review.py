@@ -105,7 +105,7 @@ async def review_workspace(
         tools=READ_TOOLS,
         allowed_tools=READ_TOOLS,
         hooks={"PreToolUse": hooks},
-        setting_sources=["project"],
+        setting_sources=config.agents.setting_sources,
         output_format={"type": "json_schema", "schema": REVIEW_SCHEMA},
         max_turns=40,
     )

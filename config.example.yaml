@@ -68,3 +68,23 @@ terminal:
 # guard, and discarding uncommitted work outside a task always ask; hard blocks still apply. To skip
 # asking for only some kinds, leave this off and use "Always allow" on an approval instead.
 auto_approve: false
+
+# What the agents load and can reach.
+agents:
+  # Also load your user-level Claude Code settings (~/.claude: CLAUDE.md, skills, settings.json).
+  # Your personal hooks and permission rules then apply to the agents too.
+  user_settings: false
+  # MCP servers Agent-mode chats can use (Claude Code's mcpServers format). Each server's tools ask
+  # for approval; "Always allow" trusts one server. Chat mode and task agents don't get them.
+  mcp_servers: {}
+  #   github: { type: http, url: https://api.githubcopilot.com/mcp/ }
+  #   sqlite: { command: uvx, args: [mcp-server-sqlite, --db-path, C:/data/app.db] }
+
+# Tasks started on a schedule (cron: minute hour day-of-month month day-of-week, local time). They run
+# while the server runs; one missed while it was stopped runs once at the next start (within 7 days).
+schedules: []
+#  - name: Weekly dependency update
+#    cron: "0 9 * * 1"
+#    repo: my-app
+#    spec: Update outdated dependencies, fix what breaks, and run the tests.
+#    attempts: 1
