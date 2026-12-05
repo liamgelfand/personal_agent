@@ -101,7 +101,12 @@ async def guard_requests(request: Request, call_next):
         if path.startswith("/api/"):
             return JSONResponse({"detail": "sign in required"}, status_code=401)
         return RedirectResponse("/login")
-    return await call_next(request)
+    response = await call_next(request)
+    if path == "/" or path.endswith(".html"):
+        # The page names the current build's scripts (their file names change with every build), so the
+        # app window must check it every time; otherwise it keeps showing an old UI after an update.
+        response.headers["Cache-Control"] = "no-cache"
+    return response
 
 
 @app.exception_handler(WorkspaceError)
