@@ -133,6 +133,9 @@ class Config(BaseModel):
     max_parallel_tasks: int = Field(2, ge=1)
     # How often to check task PRs on GitHub (merged? CI? reviews?). 0 turns it off.
     pr_sync_minutes: float = Field(5, ge=0)
+    # Update this checkout to the newest main by itself (when it is on main, clean, and idle). See updater.py.
+    auto_update: bool = True
+    update_check_minutes: float = Field(5, gt=0)
     port: int = 8765
     # Stop the background server after this many minutes with no app window open and no agent work
     # running; opening the app starts it again. 0 keeps it running. Ignored while remote access is on.

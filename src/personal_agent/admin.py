@@ -35,13 +35,15 @@ class Admin:
         self.bus = bus
         self.pending = {"server": False, "ui": False}
         self.building = False
+        self.update: dict | None = None  # the updater's latest state (updater.py)
 
     @property
     def supervised(self) -> bool:
         return os.environ.get("PA_SUPERVISED") == "1"
 
     def status(self) -> dict:
-        return {"boot_id": BOOT_ID, "pending": self.pending, "building": self.building, "supervised": self.supervised}
+        return {"boot_id": BOOT_ID, "pending": self.pending, "building": self.building, "supervised": self.supervised,
+                "update": self.update}
 
     async def mark_changed(self, part: str) -> None:
         if not self.pending[part]:

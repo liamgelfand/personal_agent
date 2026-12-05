@@ -54,6 +54,19 @@ export function AdminBar() {
       </div>
     )
   }
+  if (admin.update && admin.update.state !== 'restarting') {
+    const { state, version, error } = admin.update
+    return (
+      <div className="admin-bar" role="status" title={error ?? undefined}>
+        {state === 'updating' ? <LoaderCircle size={13} className="spin" /> : <RotateCw size={13} />}
+        <span className="ellipsis">
+          {state === 'updating'
+            ? `Updating to ${version}: building and checking it. The app restarts when it is ready.`
+            : `The update to ${version} failed and was undone: ${error}`}
+        </span>
+      </div>
+    )
+  }
   const { server, ui } = admin.pending
   if (!server && !ui && !admin.building && !restarting && !built) return null
 
