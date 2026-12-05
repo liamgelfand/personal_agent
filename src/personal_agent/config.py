@@ -159,6 +159,9 @@ class Config(BaseModel):
     # edits to this app's code). Some things always ask: merging a PR, editing config.yaml/.env/guards.py,
     # and discarding uncommitted work outside a task worktree. Hard blocks (force push, push to main,
     # reset --hard) still apply. Short of this, "Always allow" on an approval skips asking for one kind.
+    # The chat that started a task gets an automatic message when the task finishes, fails, or its PR is
+    # merged, closed or fails CI, so the agent carries on with the plan by itself.
+    auto_follow_tasks: bool = True
     auto_approve: bool = False
     # true: no guard at all. Agents never ask and nothing is blocked (force pushes, pushes to main, merging,
     # editing this file, files outside the workspace). Chat mode stays read-only.
