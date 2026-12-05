@@ -20,6 +20,7 @@ from .scheduler import Scheduler
 from .store import Store
 from .tasks import TaskManager
 from .terminal import Terminals
+from .updater import Updater
 
 config = load_config()
 
@@ -39,6 +40,7 @@ tasks = TaskManager(config, store, bus)
 chats = ChatManager(config, store, bus, tasks, checkpoints)
 pr_sync = PrSync(config, store, bus, tasks)
 scheduler = Scheduler(config, store, bus, tasks)
+updater = Updater(config, admin, lambda: any(busy().values()))
 terminals = Terminals()
 reviews_running: set[str] = set()  # workspace keys with a review in progress
 # Remote access means devices may connect at any time, so the server stays up for them.

@@ -67,6 +67,7 @@ async def lifespan(app: FastAPI):
         log.warning("Remote access on. Access token: %s  (also in %s)", remote.token(), remote.TOKEN_PATH)
     watcher = asyncio.create_task(watch(config, services.bus, services.admin))
     pr_sync = asyncio.create_task(services.pr_sync.run()) if config.pr_sync_minutes else None
+    updater = asyncio.create_task(services.updater.run()) if config.auto_update else None
     scheduler = asyncio.create_task(services.scheduler.run()) if config.schedules else None
     lifetime = asyncio.create_task(lifecycle.run(
         services.idle, lifecycle.KeepAwake() if config.keep_awake else None,
@@ -77,7 +78,7 @@ async def lifespan(app: FastAPI):
     yield
     lifetime.cancel()
     watcher.cancel()
-    for job in (pr_sync, scheduler):
+    for job in (pr_sync, scheduler, updater):
         if job:
             job.cancel()
     await services.terminals.close_all()

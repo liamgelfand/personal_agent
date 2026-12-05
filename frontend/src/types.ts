@@ -153,6 +153,8 @@ export type AdminState = {
   pending: { server: boolean; ui: boolean }
   building: boolean
   supervised: boolean
+  // The self-updater's latest run (updater.py): updating, restarting into the new version, or failed (undone).
+  update: { state: 'updating' | 'restarting' | 'failed'; version: string; error: string | null } | null
 }
 
 export type MobileView = 'chat' | 'files' | 'changes' | 'tasks' | 'editor'
