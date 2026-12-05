@@ -65,6 +65,8 @@ class PrSync:
         updated = self.store.update_task(task["id"], **fields)
         await self.bus.publish({"type": "task_updated", "task": updated})
         newly_failing = status.checks == "failing" and (task["pr_checks"] or {}).get("state") != "failing"
+        if newly_failing:
+            await self.tasks.announce(updated, "ci_failed", "Failed checks: " + ", ".join(status.failed_checks))
         if newly_failing and self.bus.notifier:
             failed = ", ".join(status.failed_checks)
             await self.bus.notifier.send("CI failed", f"{task['title']} ({task['repo']}): {failed}")
