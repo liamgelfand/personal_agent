@@ -15,7 +15,9 @@ from .cron import Cron
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # PERSONAL_AGENT_CONFIG points at another config file (the tests use it when config.yaml is absent).
 CONFIG_PATH = Path(os.environ.get("PERSONAL_AGENT_CONFIG") or PROJECT_ROOT / "config.yaml")
-DATA_DIR = PROJECT_ROOT / "data"
+# PERSONAL_AGENT_DATA moves all local state (database, worktrees, logs...): an installed copy of the app
+# keeps using the data it had, and a check server gets an empty folder of its own.
+DATA_DIR = Path(os.environ.get("PERSONAL_AGENT_DATA") or PROJECT_ROOT / "data").resolve()
 SCRATCH_DIR = DATA_DIR / "scratch"  # working directory for conversations with no repo
 WORKTREES_DIR = DATA_DIR / "worktrees"  # one git worktree per agent task
 LOGS_DIR = DATA_DIR / "logs"
