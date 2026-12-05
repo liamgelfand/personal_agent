@@ -6,7 +6,7 @@ import { api } from '../api'
 import { fuzzyFilter } from '../fuzzy'
 import { send } from '../socket'
 import { useApp } from '../store'
-import type { AgentEvent, Conversation, ImageUpload, Mode } from '../types'
+import type { AgentEvent, Conversation, ImageUpload, Mode, QueuedMessage } from '../types'
 import { ChatTabs } from './ChatTabs'
 import { EventView } from './EventList'
 import { markdownComponents } from '../markdown'
@@ -141,6 +141,9 @@ function History({ onPick }: { onPick: () => void }) {
 }
 
 const MAX_IMAGES = 5 // per message, as the server allows
+// One shared empty list: a selector must return the same value while nothing changed, or the
+// component re-renders forever (a fresh [] on every read counts as a change).
+const NO_QUEUE: QueuedMessage[] = []
 
 // Images from a paste or drop, read for sending (base64) and previewing (object URL).
 async function readImages(files: Iterable<File>): Promise<ImageUpload[]> {
@@ -195,7 +198,7 @@ function ConversationView({ id }: { id: string }) {
   const events = useApp((s) => s.convEvents[id])
   const streaming = useApp((s) => s.streaming[id])
   const busy = useApp((s) => !!s.busyConvs[id])
-  const queued = useApp((s) => s.queuedMessages[id] ?? [])
+  const queued = useApp((s) => s.queuedMessages[id] ?? NO_QUEUE)
   const models = useApp((s) => s.models)
   const repos = useApp((s) => s.repos)
   const showError = useApp((s) => s.showError)
