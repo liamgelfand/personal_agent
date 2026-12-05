@@ -222,7 +222,10 @@ cd frontend && npm run typecheck && npm run lint && npm test   # seconds; `npm r
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same on every pull request: the backend on Windows and
-Linux, the frontend checks plus a production build.
+Linux, the frontend checks plus a production build. A third job loads the built UI in headless Chrome
+(`tests/test_ui.py`, using `uicheck.py`): it opens a chat, visits every sidebar panel, and fails on any
+uncaught error, console error or missing area. Locally it runs too when the UI is built and Edge or
+Chrome is installed, and skips otherwise.
 
 The tests run without a `config.yaml` (they use an empty one); set `PERSONAL_AGENT_CONFIG` to
 point the app at a config file somewhere else.

@@ -13,6 +13,7 @@ dependencies = [
     "pywinpty>=2.0.15; sys_platform == 'win32'",
     "pyyaml>=6.0.3",
     "uvicorn[standard]>=0.54.0",
+    "websockets>=13",
 ]
 
 [project.scripts]
