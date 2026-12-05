@@ -73,6 +73,9 @@ terminal:
 # guard, and discarding uncommitted work outside a task always ask; hard blocks still apply. To skip
 # asking for only some kinds, leave this off and use "Always allow" on an approval instead.
 auto_approve: false
+# No guard at all: agents never ask and nothing is blocked, including force pushes, pushing to main,
+# merging PRs and editing this file. Chat mode stays read-only.
+unrestricted: false
 
 # What the agents load and can reach.
 agents:

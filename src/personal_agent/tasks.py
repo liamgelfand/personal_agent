@@ -437,7 +437,8 @@ class TaskManager:
             disallowed_tools=["PowerShell", "Agent", "Task", "WebSearch", "WebFetch"],
             hooks={"PreToolUse": [
                 guard_hook([ws.as_root()], ws.path, self.bus.approver({"task_id": ws.task_id}),
-                           ApprovalPolicy(self.config.auto_approve, self.store.approval_rules)),
+                           ApprovalPolicy(self.config.auto_approve, self.store.approval_rules,
+                                          self.config.unrestricted)),
                 bootstrap.dependency_link_hook(
                     ws.path, lambda links, command: self._unlinked(ws.task_id, links, command)
                 ),

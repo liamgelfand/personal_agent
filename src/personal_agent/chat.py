@@ -416,7 +416,7 @@ class ChatManager:
             roots = [*self.config.repos, Repo(name="scratch", path=SCRATCH_DIR, access=Access.WRITE)]
 
         approve = self.bus.approver({"conversation_id": conv_id})
-        policy = ApprovalPolicy(self.config.auto_approve, self.store.approval_rules)
+        policy = ApprovalPolicy(self.config.auto_approve, self.store.approval_rules, self.config.unrestricted)
 
         common = dict(
             cwd=cwd,

@@ -323,3 +323,19 @@ async def test_always_allow_answers_every_waiting_request_of_that_kind(tmp_path,
     assert store.approval_rules() == ["create a commit"]
     for task in (other, merge):
         task.cancel()
+
+
+async def test_unrestricted_allows_everything_without_asking(repos, tmp_path):
+    from personal_agent.guards import ApprovalPolicy, guard_hook
+
+    asked = []
+
+    async def approve(tool, args, decision):
+        asked.append(decision.reason)
+        return False
+
+    hook = guard_hook(repos, repos[0].path, approve, ApprovalPolicy(unrestricted=True)).hooks[0]
+    for tool, args in (("Bash", {"command": "git push --force origin main"}), ("Bash", {"command": "gh pr merge 3"}),
+                       ("Edit", {"file_path": str(tmp_path / "outside.txt")})):
+        assert await hook({"tool_name": tool, "tool_input": args}, "t", None) == {}
+    assert asked == []
