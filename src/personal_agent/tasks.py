@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import logging
 import re
 import time
 import uuid
 from collections import defaultdict
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +111,8 @@ class TaskManager:
         # Best-of-N: one judgement per group of attempts, and the judge runs still going.
         self.group_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self.judging: set[asyncio.Task] = set()
+        # Called as watcher(task, event, detail) when a task finishes or its PR changes (see announce).
+        self.watchers: list[Callable[[dict[str, Any], str, str], Awaitable[None]]] = []
         # Set when the server begins shutting down. Agent runs then fail or end early (on a console
         # Ctrl+C the Claude children get the signal too); those endings must not become a final status.
         self.shutting_down = False
@@ -155,6 +159,15 @@ class TaskManager:
         # Attempts that all finished while the judge was interrupted (or before it ran) get judged now.
         for group_id in {t["group_id"] for t in self.store.tasks() if t["group_id"]}:
             self._judge_later(group_id)
+
+    async def announce(self, task: dict[str, Any], event: str, detail: str = "") -> None:
+        """Tell the watchers (the chat that started the task) something happened: ready, failed,
+        merged, closed, ci_failed. Never lets a watcher's failure break the task pipeline."""
+        for watcher in self.watchers:
+            try:
+                await watcher(task, event, detail)
+            except Exception:
+                logging.getLogger(__name__).exception("Task watcher failed")
 
     async def _publish_task(self, task_id: str, **fields: Any) -> dict[str, Any]:
         task = self.store.update_task(task_id, **fields)
@@ -314,14 +327,15 @@ class TaskManager:
             note = {"type": "finished", "agent": "pipeline", "url": task["pr_url"], "pr_state": "merged",
                     "text": "The pull request was merged on GitHub; removed the task's worktree"}
             await self._emit(task_id, note)
-            await self._publish_task(task_id, status="merged", pr_state="merged")
+            merged = await self._publish_task(task_id, status="merged", pr_state="merged")
+            await self.announce(merged, "merged")
             if self.bus.notifier:
                 await self.bus.notifier.send("PR merged", f"{task['title']} ({task['repo']})")
 
     async def pr_closed(self, task_id: str) -> None:
         """The task's PR was closed without merging. The worktree stays, in case the work is wanted."""
         await self._emit(task_id, {"type": "warning", "message": "The pull request was closed without merging"})
-        await self._publish_task(task_id, pr_state="closed")
+        await self.announce(await self._publish_task(task_id, pr_state="closed"), "closed")
 
     async def finish(self, task_id: str) -> dict[str, Any]:
         return await self._publish_task(task_id, **await self._finish(task_id))
@@ -637,7 +651,9 @@ class TaskManager:
                 await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": text})
             else:
                 fields = await self._finish(task_id)
-            await self._publish_task(task_id, status="ready", timing=summary, follow_up=None, **fields)
+            ready = await self._publish_task(task_id, status="ready", timing=summary, follow_up=None, **fields)
+            if not self._awaiting_judgement(ready):  # attempts are announced once judged
+                await self.announce(ready, "ready")
         except asyncio.CancelledError:
             # Stop and discard are user actions; any other cancellation is the server shutting down,
             # which leaves the task active so the next start resumes it.
@@ -647,7 +663,7 @@ class TaskManager:
             if self.shutting_down and task_id not in self.stopping:
                 return  # the agent died with the server; leave the task to resume
             await self._emit(task_id, {"type": "error", "message": f"{type(exc).__name__}: {exc}"})
-            await self._publish_task(task_id, status="failed", error=str(exc))
+            await self.announce(await self._publish_task(task_id, status="failed", error=str(exc)), "failed")
         finally:
             if has_slot:
                 self.slots.release()
@@ -693,3 +709,5 @@ class TaskManager:
                 await self._publish_task(t["id"], chosen=int(chosen))
             if winner and judge.clean_review(self.store, winner):
                 await self.finish(winner["id"])
+            if winner:
+                await self.announce(self.store.task(winner["id"]), "ready", f"Chosen from {len(attempts)} attempts.")

@@ -66,6 +66,17 @@ START_TASK_SCHEMA = {
     },
     "required": ["repo", "title", "spec"],
 }
+# Automatic task updates (see ChatManager.on_task_event): what happened, and what the agent should do.
+TASK_EVENTS = {
+    "ready": "finished and is ready", "failed": "failed", "merged": "had its PR merged",
+    "closed": "had its PR closed without merging", "ci_failed": "has failing CI checks on its PR",
+}
+TASK_UPDATE_INSTRUCTIONS = (
+    "\nCarry on with the plan without waiting for me: check the result, merge the PR when the review is clean "
+    "and CI passes, fix or follow up what failed, and start the next tasks. Tell me only what needs my "
+    "decision. If nothing is left to do, say so in one line."
+)
+MAX_AUTO_TURNS = 10  # automatic updates in a row before the agent waits for the user
 # What a turn's result event keeps: how it ended, its cost, and how full the context window got.
 RESULT_FIELDS = ("type", "is_error", "num_turns", "cost_usd", "errors", "context_tokens", "context_window")
 # Claude Code refuses a truncating resume whose discarded range holds more than the dropped turn.
@@ -85,6 +96,7 @@ class Queued:
     """A message sent while the chat was busy; it runs when the current turn ends."""
     prompt: str
     images: list[str] = field(default_factory=list)  # attachment ids
+    auto: bool = False  # sent by the app (a task update), not typed by the user
 
 
 def _fresh_context(events: list[dict[str, Any]], limit: int = RECAP_CHARS) -> str:
@@ -174,19 +186,19 @@ class ChatManager:
     def busy(self) -> list[str]:
         return list(self.running)
 
-    def start(self, conv_id: str, prompt: str, images: list[str] | None = None) -> bool:
+    def start(self, conv_id: str, prompt: str, images: list[str] | None = None, auto: bool = False) -> bool:
         if not prompt.strip() or conv_id in self.running or not self.store.conversation(conv_id):
             return False
-        self.running[conv_id] = asyncio.create_task(self._turn(conv_id, prompt, images=images or []))
+        self.running[conv_id] = asyncio.create_task(self._turn(conv_id, prompt, images=images or [], auto=auto))
         return True
 
-    async def submit(self, conv_id: str, prompt: str, images: list[str] | None = None) -> bool:
+    async def submit(self, conv_id: str, prompt: str, images: list[str] | None = None, auto: bool = False) -> bool:
         """Run a message now, or, while the chat is busy, queue it to run when the turn ends."""
         if not prompt.strip() or not self.store.conversation(conv_id):
             return False
         if conv_id not in self.running:
-            return self.start(conv_id, prompt, images)
-        self.queues.setdefault(conv_id, []).append(Queued(prompt, images or []))
+            return self.start(conv_id, prompt, images, auto)
+        self.queues.setdefault(conv_id, []).append(Queued(prompt, images or [], auto))
         await self.publish_queue(conv_id)
         return True
 
@@ -212,7 +224,38 @@ class ChatManager:
             if not queue:
                 del self.queues[conv_id]
             asyncio.create_task(self.publish_queue(conv_id))
-            self.start(conv_id, queued.prompt, queued.images)
+            self.start(conv_id, queued.prompt, queued.images, queued.auto)
+
+    async def on_task_event(self, task: dict[str, Any], event: str, detail: str = "") -> None:
+        """A task this chat started finished or its PR changed: hand that to the agent as a message, so it
+        carries the plan on (merge, start the next task...) without waiting for the user."""
+        conv_id = task.get("conversation_id")
+        if not self.config.auto_follow_tasks or not conv_id or not self.store.conversation(conv_id):
+            return
+        users = [e for e in self.store.events(conversation_id=conv_id) if e["type"] == "user"]
+        streak = len(users) - next((i + 1 for i in range(len(users) - 1, -1, -1) if not users[i].get("auto")), 0)
+        if streak >= MAX_AUTO_TURNS:
+            await self._emit(conv_id, {"type": "warning", "message": (
+                f"Task {task['id']} {TASK_EVENTS[event]}, but the agent has acted on its own "
+                f"{MAX_AUTO_TURNS} times in a row, so it waits for you before going on.")})
+            return
+        await self.submit(conv_id, self._task_update(task, event, detail), auto=True)
+
+    def _task_update(self, task: dict[str, Any], event: str, detail: str) -> str:
+        lines = [f'[Automatic update] Task {task["id"]} "{task["title"]}" ({task["repo"]}) {TASK_EVENTS[event]}.']
+        if task.get("pr_url"):
+            lines.append(f"PR: {task['pr_url']}")
+        if review := self.store.review(f"{task['repo']}@{task['id']}"):
+            open_findings = sum(f["severity"] != "nit" for f in review.get("findings", []))
+            lines.append(f"Final review: {review.get('summary', '')} ({open_findings} open findings)")
+        if task.get("error"):
+            lines.append(f"Error: {task['error']}")
+        if task.get("finish_error"):
+            lines.append(f"Note: {task['finish_error']}")
+        if detail:
+            lines.append(detail)
+        lines.append(TASK_UPDATE_INSTRUCTIONS)
+        return "\n".join(lines)
 
     def compact(self, conv_id: str) -> None:
         """Replace the chat's agent session with a summary of it, to free up the context window.
@@ -464,6 +507,7 @@ class ChatManager:
 
     async def _turn(
         self, conv_id: str, prompt: str, rewind: Rewind | None = None, images: list[str] | None = None,
+        auto: bool = False,
     ) -> None:
         # Everything runs inside the try, so a failure or Stop at any point still clears "busy".
         history: list[dict[str, Any]] = []
@@ -483,6 +527,8 @@ class ChatManager:
             user = {"type": "user", "text": prompt, "session_id": conv["session_id"], "prompt_uuid": str(uuid.uuid4())}
             if images:
                 user["images"] = images
+            if auto:
+                user["auto"] = True
             user_id = await self._emit(conv_id, user)
             for warning in rewind.warnings if rewind else []:
                 await self._emit(conv_id, {"type": "warning", "message": warning})
