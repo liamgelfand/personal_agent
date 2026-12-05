@@ -115,10 +115,14 @@ class Decision:
 @dataclass
 class ApprovalPolicy:
     """Which "ask" decisions go ahead without asking: all of them with auto_approve, or the kinds
-    (Decision.reason) the user chose to always allow. Never one marked always_ask."""
+    (Decision.reason) the user chose to always allow. Never one marked always_ask.
+
+    `unrestricted` turns the guard off: every call goes ahead, blocked and always-ask ones included.
+    """
 
     auto_approve: bool = False
     remembered: Callable[[], Collection[str]] = field(default=lambda: ())
+    unrestricted: bool = False
 
     def allows(self, decision: Decision) -> bool:
         if decision.action != "ask" or decision.always_ask:
@@ -310,6 +314,8 @@ def guard_hook(roots: list[Repo], cwd: Path, approve: Approver, policy: Approval
     policy = policy or ApprovalPolicy()
 
     async def hook(input_data: dict[str, Any], tool_use_id: str | None, context: HookContext):
+        if policy.unrestricted:
+            return {}
         tool, args = input_data["tool_name"], input_data["tool_input"]
         decision = check_tool_use(tool, args, roots, cwd)
         if decision is None:

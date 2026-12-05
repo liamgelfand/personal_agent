@@ -87,7 +87,7 @@ async def review_workspace(
 
     reviewer = load_agent("reviewer", config.models.reviewer)
     system_prompt, prompt = reviewer.prompt, REVIEW_PROMPT
-    policy = ApprovalPolicy(config.auto_approve, store.approval_rules)
+    policy = ApprovalPolicy(config.auto_approve, store.approval_rules, config.unrestricted)
     hooks = [guard_hook([ws.as_root()], ws.path, bus.approver(scope), policy)]
     if task:
         system_prompt += "\n\n" + environment_section(ws.repo, ws.path, "reviewer")

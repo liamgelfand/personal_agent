@@ -152,6 +152,9 @@ class Config(BaseModel):
     # and discarding uncommitted work outside a task worktree. Hard blocks (force push, push to main,
     # reset --hard) still apply. Short of this, "Always allow" on an approval skips asking for one kind.
     auto_approve: bool = False
+    # true: no guard at all. Agents never ask and nothing is blocked (force pushes, pushes to main, merging,
+    # editing this file, files outside the workspace). Chat mode stays read-only.
+    unrestricted: bool = False
     # "subscription": always use your claude.ai plan login (API keys in the environment are ignored).
     # "api": allow ANTHROPIC_API_KEY to be used, billed to your Claude Platform account.
     billing: Literal["subscription", "api"] = "subscription"
