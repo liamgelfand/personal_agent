@@ -1,4 +1,7 @@
-import { ArrowUp, Archive, History as HistoryIcon, LoaderCircle, Search, Square, SquarePen, X } from 'lucide-react'
+import {
+  ArrowUp, Archive, Check, ChevronDown, ChevronRight, FileText, History as HistoryIcon, LoaderCircle, Plus, Search, Square,
+  SquarePen, X,
+} from 'lucide-react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -6,7 +9,7 @@ import { api } from '../api'
 import { fuzzyFilter } from '../fuzzy'
 import { send } from '../socket'
 import { useApp } from '../store'
-import type { AgentEvent, Conversation, ImageUpload, Mode, QueuedMessage } from '../types'
+import type { AgentEvent, Conversation, FileUpload, ImageUpload, Mode, ModelChoices, QueuedMessage } from '../types'
 import { ChatTabs } from './ChatTabs'
 import { EventView } from './EventList'
 import { markdownComponents } from '../markdown'
@@ -140,27 +143,138 @@ function History({ onPick }: { onPick: () => void }) {
   )
 }
 
-const MAX_IMAGES = 5 // per message, as the server allows
+// Per message, as the server allows.
+const MAX_IMAGES = 5
+const MAX_FILES = 10
+const MAX_PDF_BYTES = 20_000_000
+const MAX_TEXT_BYTES = 2_000_000
+const MAX_TOTAL_BYTES = 24_000_000
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp']
 // One shared empty list: a selector must return the same value while nothing changed, or the
 // component re-renders forever (a fresh [] on every read counts as a change).
 const NO_QUEUE: QueuedMessage[] = []
 
-// Images from a paste or drop, read for sending (base64) and previewing (object URL).
-async function readImages(files: Iterable<File>): Promise<ImageUpload[]> {
-  const images = [...files].filter((f) => f.type.startsWith('image/'))
-  return Promise.all(
-    images.map(
-      (file) =>
-        new Promise<ImageUpload>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => {
-            const data = String(reader.result).split(',', 2)[1] ?? ''
-            resolve({ media_type: file.type, data, url: URL.createObjectURL(file) })
-          }
-          reader.onerror = () => reject(reader.error)
-          reader.readAsDataURL(file)
-        }),
-    ),
+function base64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(binary)
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+// Files from the + button, a paste or a drop, sorted into images (sent as images, previewed with an
+// object URL) and documents (PDFs, and anything that reads as UTF-8 text: code, markdown, CSV...).
+// Anything else is refused here with a reason, so nothing unreadable reaches Claude.
+async function readUploads(list: Iterable<File>) {
+  const images: ImageUpload[] = []
+  const files: FileUpload[] = []
+  const refused: string[] = []
+  for (const file of list) {
+    const bytes = new Uint8Array(await file.arrayBuffer())
+    const key = `${file.name}:${file.size}:${file.lastModified}:${Math.random()}`
+    if (IMAGE_TYPES.includes(file.type)) {
+      if (bytes.length > 5_000_000) refused.push(`${file.name} (images can be at most 5 MB)`)
+      else images.push({ media_type: file.type, data: base64(bytes), url: URL.createObjectURL(file) })
+    } else if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+      if (bytes.length > MAX_PDF_BYTES) refused.push(`${file.name} (PDFs can be at most 20 MB)`)
+      else files.push({ name: file.name, media_type: 'application/pdf', data: base64(bytes), size: file.size, key })
+    } else {
+      let text = true
+      try {
+        new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+        text = !bytes.includes(0)
+      } catch {
+        text = false
+      }
+      if (!text) refused.push(`${file.name} (only images, PDFs and text files can be attached)`)
+      else if (bytes.length > MAX_TEXT_BYTES) refused.push(`${file.name} (text files can be at most 2 MB)`)
+      else files.push({ name: file.name, media_type: 'text/plain', data: base64(bytes), size: file.size, key })
+    }
+  }
+  return { images, files, refused }
+}
+
+// The model menu, like the Claude apps': the current models with a line about each, and the
+// earlier ones behind "More models".
+function ModelPicker({ models, value, onChange }: { models: ModelChoices; value: string | null; onChange: (id: string) => void }) {
+  const [open, setOpen] = useState(false)
+  const [showMore, setShowMore] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const label = (id: string) => models.choices.find((m) => m.id === id)?.label ?? id
+  const current = value ?? models.default
+  const more = models.choices.filter((m) => m.group === 'more')
+
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => root.current && !root.current.contains(e.target as Node) && setOpen(false)
+    const escape = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [open])
+
+  function pick(id: string) {
+    setOpen(false)
+    onChange(id)
+  }
+
+  const item = (id: string, name: string, description: string) => (
+    <button
+      key={id || 'default'}
+      type="button"
+      role="menuitemradio"
+      aria-checked={(value ?? '') === id}
+      className={`model-item ${(value ?? '') === id ? 'on' : ''}`}
+      onClick={() => pick(id)}
+    >
+      <span className="model-item-text">
+        <span className="model-name">{name}</span>
+        <span className="model-desc">{description}</span>
+      </span>
+      {(value ?? '') === id && <Check size={14} />}
+    </button>
+  )
+
+  return (
+    <div className="model-picker" ref={root}>
+      <button
+        type="button"
+        className="model-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="Model"
+        title="The model this chat runs on (from its next message)"
+        onClick={() => {
+          setOpen((o) => !o)
+          setShowMore(more.some((m) => m.id === value))
+        }}
+      >
+        <span className="ellipsis">{label(current)}</span>
+        <ChevronDown size={13} />
+      </button>
+      {open && (
+        <div className="model-menu" role="menu">
+          {item('', `Default · ${label(models.default)}`, 'The model set in config.yaml')}
+          {models.choices.filter((m) => m.group === 'latest').map((m) => item(m.id, m.label, m.description))}
+          {value && models.choices.some((m) => m.group === 'alias' && m.id === value) &&
+            item(value, label(value), 'Follows the newest model of the family')}
+          {more.length > 0 && (
+            <button type="button" className="model-more" onClick={() => setShowMore((s) => !s)} aria-expanded={showMore}>
+              More models
+              <ChevronRight size={13} className={showMore ? 'rot90' : ''} />
+            </button>
+          )}
+          {showMore && more.map((m) => item(m.id, m.label, m.description))}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -209,6 +323,9 @@ function ConversationView({ id }: { id: string }) {
     setDraftState(text)
   }
   const [images, setImages] = useState<ImageUpload[]>([])
+  const [files, setFiles] = useState<FileUpload[]>([])
+  const [dragging, setDragging] = useState(false)
+  const picker = useRef<HTMLInputElement>(null)
   const bottom = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   // @mentions are workspace paths ("project/path"), independent of what the explorer shows:
@@ -258,22 +375,35 @@ function ConversationView({ id }: { id: string }) {
   function submit() {
     const prompt = draft.trim()
     if (!prompt) return
+    // Claude takes at most 32 MB per request, and base64 adds a third.
+    const total = [...images, ...files].reduce((sum, a) => sum + (a.data.length * 3) / 4, 0)
+    if (total > MAX_TOTAL_BYTES) {
+      return showError(`Attachments can total at most ${MAX_TOTAL_BYTES / 1_000_000} MB per message (these are ${formatSize(total)})`)
+    }
     const sent = send({
       type: 'chat', conversation_id: id, prompt,
       images: images.map(({ media_type, data }) => ({ media_type, data })),
+      files: files.map(({ name, media_type, data }) => ({ name, media_type, data })),
     })
     if (!sent) return showError('Not connected to the server')
     images.forEach((image) => URL.revokeObjectURL(image.url))
     setImages([])
+    setFiles([])
     setDraft('')
     setMention(null)
   }
 
-  async function attach(files: Iterable<File>) {
+  async function attach(list: Iterable<File>) {
     try {
-      const added = await readImages(files)
-      if (images.length + added.length > MAX_IMAGES) showError(`At most ${MAX_IMAGES} images per message`)
-      setImages((current) => [...current, ...added].slice(0, MAX_IMAGES))
+      const added = await readUploads(list)
+      const problems = [...added.refused.map((r) => `Can't attach ${r}`)]
+      if (images.length + added.images.length > MAX_IMAGES) problems.push(`At most ${MAX_IMAGES} images per message`)
+      if (files.length + added.files.length > MAX_FILES) problems.push(`At most ${MAX_FILES} files per message`)
+      if (problems.length) showError(problems.join('\n'))
+      added.images.slice(Math.max(0, MAX_IMAGES - images.length)).forEach((image) => URL.revokeObjectURL(image.url))
+      setImages((current) => [...current, ...added.images].slice(0, MAX_IMAGES))
+      setFiles((current) => [...current, ...added.files].slice(0, MAX_FILES))
+      input.current?.focus()
     } catch (e) {
       showError(e)
     }
@@ -282,6 +412,10 @@ function ConversationView({ id }: { id: string }) {
   function unattach(index: number) {
     URL.revokeObjectURL(images[index].url)
     setImages((current) => current.filter((_, i) => i !== index))
+  }
+
+  function unattachFile(key: string) {
+    setFiles((current) => current.filter((f) => f.key !== key))
   }
 
   async function setModel(model: string) {
@@ -349,20 +483,7 @@ function ConversationView({ id }: { id: string }) {
             </button>
           ))}
         </div>
-        {models && (
-          <select
-            className="model-select"
-            aria-label="Model"
-            title="The model this chat runs on (from its next message)"
-            value={conv.model ?? ''}
-            onChange={(e) => setModel(e.target.value)}
-          >
-            <option value="">{models.default} (default)</option>
-            {models.choices.filter((m) => m !== models.default).map((m) => (
-              <option key={m} value={m}>{m}</option>
-            ))}
-          </select>
-        )}
+        {models && <ModelPicker models={models} value={conv.model} onChange={setModel} />}
         <div className="spacer" />
         <ContextMeter events={events ?? []} />
         <button
@@ -401,7 +522,11 @@ function ConversationView({ id }: { id: string }) {
           {queued.map((q, i) => (
             <div key={i} className="queued-item">
               <span className="faint small">Next</span>
-              <span className="ellipsis">{q.prompt}{q.images ? ` (+${q.images} image${q.images > 1 ? 's' : ''})` : ''}</span>
+              <span className="ellipsis">
+                {q.prompt}
+                {q.images ? ` (+${q.images} image${q.images > 1 ? 's' : ''})` : ''}
+                {q.files ? ` (+${q.files} file${q.files > 1 ? 's' : ''})` : ''}
+              </span>
               <button
                 className="icon-btn"
                 onClick={() => send({ type: 'unqueue', conversation_id: id, index: i })}
@@ -415,10 +540,24 @@ function ConversationView({ id }: { id: string }) {
       )}
       <div className="composer-wrap">
         <form
-          className="composer"
+          className={`composer ${dragging ? 'dropping' : ''}`}
           onSubmit={(e) => {
             e.preventDefault()
             submit()
+          }}
+          onDragOver={(e) => {
+            if (![...e.dataTransfer.types].includes('Files')) return
+            e.preventDefault()
+            setDragging(true)
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false)
+          }}
+          onDrop={(e) => {
+            setDragging(false)
+            if (!e.dataTransfer.files.length) return
+            e.preventDefault()
+            void attach(e.dataTransfer.files)
           }}
         >
           {suggestions.length > 0 && (
@@ -451,16 +590,11 @@ function ConversationView({ id }: { id: string }) {
             onClick={(e) => trackMention(e.currentTarget)}
             onBlur={() => setMention(null)}
             onPaste={(e) => {
-              const files = [...e.clipboardData.files]
-              if (files.some((f) => f.type.startsWith('image/'))) {
+              const pasted = [...e.clipboardData.files]
+              if (pasted.length) {
                 e.preventDefault()
-                void attach(files)
+                void attach(pasted)
               }
-            }}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault()
-              void attach(e.dataTransfer.files)
             }}
             onKeyDown={(e) => {
               if (suggestions.length) {
@@ -477,8 +611,22 @@ function ConversationView({ id }: { id: string }) {
             placeholder={busy ? 'The agent is working. A message sent now runs next' : conv.mode === 'chat' ? 'Discuss an idea' : 'Describe what to do'}
             rows={3}
           />
-          {images.length > 0 && (
+          {(images.length > 0 || files.length > 0) && (
             <div className="attachments pending">
+              {files.map((file) => (
+                <span key={file.key} className="thumb-wrap">
+                  <span className="file-chip" title={file.name}>
+                    <FileText size={16} />
+                    <span className="file-chip-text">
+                      <span className="ellipsis">{file.name}</span>
+                      <span className="faint">{file.media_type === 'application/pdf' ? 'PDF' : 'Text'} · {formatSize(file.size)}</span>
+                    </span>
+                  </span>
+                  <button type="button" className="thumb-remove" onClick={() => unattachFile(file.key)} aria-label={`Remove ${file.name}`}>
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
               {images.map((image, i) => (
                 <span key={image.url} className="thumb-wrap">
                   <img className="thumb" src={image.url} alt={`Image ${i + 1} to send`} />
@@ -490,9 +638,28 @@ function ConversationView({ id }: { id: string }) {
             </div>
           )}
           <div className="composer-foot">
+            <input
+              ref={picker}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                if (e.target.files?.length) void attach(e.target.files)
+                e.target.value = '' // picking the same file again still fires
+              }}
+            />
+            <button
+              type="button"
+              className="icon-btn attach-btn"
+              onClick={() => picker.current?.click()}
+              title="Add files: images, PDFs, code or text"
+              aria-label="Add files"
+            >
+              <Plus size={16} />
+            </button>
             <span className="faint small">
               {conv.mode === 'chat' ? 'Chat mode' : 'Agent mode'}
-              {repos.length ? ' · @ to mention a file' : ''} · paste images
+              {repos.length ? ' · @ to mention a file' : ''}
             </span>
             <div className="spacer" />
             {busy && (

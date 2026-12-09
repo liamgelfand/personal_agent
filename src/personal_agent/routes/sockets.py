@@ -45,11 +45,16 @@ async def _handle(ws: WebSocket, msg: dict) -> None:
         conv_id = msg["conversation_id"]
         try:
             images = attachments.save(list(msg.get("images") or []))
+            try:
+                files = attachments.save_files(list(msg.get("files") or []))
+            except attachments.AttachmentError:
+                attachments.delete(images)
+                raise
         except attachments.AttachmentError as exc:
             await ws.send_json({"type": "error", "conversation_id": conv_id, "message": str(exc)})
             return
-        if not await services.chats.submit(conv_id, str(msg["prompt"]), images):
-            attachments.delete(images)
+        if not await services.chats.submit(conv_id, str(msg["prompt"]), images, files):
+            attachments.delete(images + [f["id"] for f in files])
             await ws.send_json({"type": "error", "conversation_id": conv_id,
                                 "message": "the conversation is missing or the message is empty"})
     elif kind == "stop":

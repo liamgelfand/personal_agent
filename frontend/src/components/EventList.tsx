@@ -9,7 +9,7 @@ import remarkGfm from 'remark-gfm'
 import { api } from '../api'
 import { beforeUserMessage } from '../socket'
 import { tabId, useApp } from '../store'
-import type { AgentEvent } from '../types'
+import type { AgentEvent, AttachedFile } from '../types'
 import { FindingRow } from './ChangesPanel'
 import { markdownComponents } from '../markdown'
 import { ExternalLink } from './ExternalLink'
@@ -120,7 +120,27 @@ export function MessageImages({ ids }: { ids?: string[] }) {
   )
 }
 
-function UserMessage({ text, images, convId, index }: { text: string; images?: string[]; convId: string; index: number }) {
+// The PDFs and text files sent with a message; each opens in a new tab.
+function MessageFiles({ files }: { files?: AttachedFile[] }) {
+  if (!files?.length) return null
+  return (
+    <div className="attachments">
+      {files.map((f) => (
+        <a key={f.id} className="file-chip" href={`/api/attachments/${f.id}`} target="_blank" rel="noreferrer" title={f.name}>
+          <FileText size={16} />
+          <span className="file-chip-text">
+            <span className="ellipsis">{f.name}</span>
+            <span className="faint">{f.id.endsWith('.pdf') ? 'PDF' : 'Text'}</span>
+          </span>
+        </a>
+      ))}
+    </div>
+  )
+}
+
+function UserMessage({ text, images, files, convId, index }: {
+  text: string; images?: string[]; files?: AttachedFile[]; convId: string; index: number
+}) {
   const busy = useApp((s) => !!s.busyConvs[convId])
   const showError = useApp((s) => s.showError)
   const [editing, setEditing] = useState(false)
@@ -192,6 +212,7 @@ function UserMessage({ text, images, convId, index }: { text: string; images?: s
     <div className="user-turn">
       <div className="msg-user">
         {text}
+        <MessageFiles files={files} />
         <MessageImages ids={images} />
       </div>
       {!busy && (
@@ -212,10 +233,15 @@ export function EventView({ event, edit }: { event: AgentEvent; edit?: { convId:
   const openTab = useApp((s) => s.openTab)
   switch (event.type) {
     case 'user':
-      if (edit) return <UserMessage text={event.text} images={event.images} convId={edit.convId} index={edit.index} />
+      if (edit) {
+        return (
+          <UserMessage text={event.text} images={event.images} files={event.files} convId={edit.convId} index={edit.index} />
+        )
+      }
       return (
         <div className="msg-user">
           {event.text}
+          <MessageFiles files={event.files} />
           <MessageImages ids={event.images} />
         </div>
       )

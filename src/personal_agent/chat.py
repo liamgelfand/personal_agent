@@ -85,6 +85,7 @@ class Queued:
     """A message sent while the chat was busy; it runs when the current turn ends."""
     prompt: str
     images: list[str] = field(default_factory=list)  # attachment ids
+    files: list[dict[str, str]] = field(default_factory=list)  # PDFs and text files: [{id, name}]
 
 
 def _fresh_context(events: list[dict[str, Any]], limit: int = RECAP_CHARS) -> str:
@@ -104,7 +105,9 @@ def _recap(events: list[dict[str, Any]], limit: int = RECAP_CHARS) -> str:
     lines = []
     for e in events:
         if e["type"] == "user":
-            lines.append(f"User: {e['text']}")
+            names = [f["name"] for f in e.get("files") or []]
+            attached = f" [attached: {', '.join(names)}]" if names else ""
+            lines.append(f"User: {e['text']}{attached}")
         elif e["type"] == "text" and e.get("agent") == "main":
             lines.append(f"Assistant: {e['text']}")
     return "\n\n".join(lines)[-limit:]
@@ -174,24 +177,33 @@ class ChatManager:
     def busy(self) -> list[str]:
         return list(self.running)
 
-    def start(self, conv_id: str, prompt: str, images: list[str] | None = None) -> bool:
+    def start(
+        self, conv_id: str, prompt: str, images: list[str] | None = None, files: list[dict[str, str]] | None = None,
+    ) -> bool:
         if not prompt.strip() or conv_id in self.running or not self.store.conversation(conv_id):
             return False
-        self.running[conv_id] = asyncio.create_task(self._turn(conv_id, prompt, images=images or []))
+        self.running[conv_id] = asyncio.create_task(
+            self._turn(conv_id, prompt, images=images or [], files=files or [])
+        )
         return True
 
-    async def submit(self, conv_id: str, prompt: str, images: list[str] | None = None) -> bool:
+    async def submit(
+        self, conv_id: str, prompt: str, images: list[str] | None = None, files: list[dict[str, str]] | None = None,
+    ) -> bool:
         """Run a message now, or, while the chat is busy, queue it to run when the turn ends."""
         if not prompt.strip() or not self.store.conversation(conv_id):
             return False
         if conv_id not in self.running:
-            return self.start(conv_id, prompt, images)
-        self.queues.setdefault(conv_id, []).append(Queued(prompt, images or []))
+            return self.start(conv_id, prompt, images, files)
+        self.queues.setdefault(conv_id, []).append(Queued(prompt, images or [], files or []))
         await self.publish_queue(conv_id)
         return True
 
     async def publish_queue(self, conv_id: str) -> None:
-        queue = [{"prompt": q.prompt, "images": len(q.images)} for q in self.queues.get(conv_id, [])]
+        queue = [
+            {"prompt": q.prompt, "images": len(q.images), "files": len(q.files)}
+            for q in self.queues.get(conv_id, [])
+        ]
         await self.bus.publish({"type": "chat_queue", "conversation_id": conv_id, "queue": queue})
 
     async def unqueue(self, conv_id: str, index: int) -> None:
@@ -212,7 +224,7 @@ class ChatManager:
             if not queue:
                 del self.queues[conv_id]
             asyncio.create_task(self.publish_queue(conv_id))
-            self.start(conv_id, queued.prompt, queued.images)
+            self.start(conv_id, queued.prompt, queued.images, queued.files)
 
     def compact(self, conv_id: str) -> None:
         """Replace the chat's agent session with a summary of it, to free up the context window.
@@ -464,6 +476,7 @@ class ChatManager:
 
     async def _turn(
         self, conv_id: str, prompt: str, rewind: Rewind | None = None, images: list[str] | None = None,
+        files: list[dict[str, str]] | None = None,
     ) -> None:
         # Everything runs inside the try, so a failure or Stop at any point still clears "busy".
         history: list[dict[str, Any]] = []
@@ -483,6 +496,8 @@ class ChatManager:
             user = {"type": "user", "text": prompt, "session_id": conv["session_id"], "prompt_uuid": str(uuid.uuid4())}
             if images:
                 user["images"] = images
+            if files:
+                user["files"] = files
             user_id = await self._emit(conv_id, user)
             for warning in rewind.warnings if rewind else []:
                 await self._emit(conv_id, {"type": "warning", "message": warning})
@@ -500,7 +515,8 @@ class ChatManager:
                 agent_prompt = mentioned
                 if not fork and not conv["session_id"] and history:
                     agent_prompt = f"{_fresh_context(history)}\n\n---\n\nNew message:\n{agent_prompt}"
-                blocks = [attachments.content_block(i) for i in images or []]
+                blocks = [attachments.content_block(f["id"], f["name"]) for f in files or []]
+                blocks += [attachments.content_block(i) for i in images or []]
                 options = self._options(conv, checkpoint, fork)
                 if not await self._run(conv_id, options, agent_prompt, user, fork, blocks):
                     break
