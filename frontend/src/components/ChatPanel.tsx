@@ -13,6 +13,7 @@ import type { AgentEvent, Conversation, FileUpload, ImageUpload, Mode, ModelChoi
 import { ChatTabs } from './ChatTabs'
 import { EventView } from './EventList'
 import { markdownComponents } from '../markdown'
+import { totalTokens } from '../usage'
 
 function ago(ts: number) {
   const s = Date.now() / 1000 - ts
@@ -282,6 +283,7 @@ function ModelPicker({ models, value, onChange }: { models: ModelChoices; value:
 function ContextMeter({ events }: { events: AgentEvent[] }) {
   const results = events.filter((e): e is Extract<AgentEvent, { type: 'result' }> => e.type === 'result')
   const cost = results.reduce((sum, r) => sum + (r.cost_usd ?? 0), 0)
+  const tokens = results.reduce((sum, r) => sum + (r.tokens ? totalTokens(r.tokens) : 0), 0)
   const last = [...results].reverse().find((r) => r.context_tokens && r.context_window)
   // A compaction after that reply started a new session, so its size no longer applies.
   const compactedSince = last && events.lastIndexOf(last) < events.map((e) => e.type).lastIndexOf('compacted')
@@ -291,7 +293,8 @@ function ContextMeter({ events }: { events: AgentEvent[] }) {
     <span
       className="context-meter"
       title={`${share != null ? `Context: ${last!.context_tokens!.toLocaleString()} of ${last!.context_window!.toLocaleString()} tokens. ` : ''}`
-        + `This chat: $${cost.toFixed(2)} API-equivalent (billed to your plan).`}
+        + `This chat: $${cost.toFixed(2)} API-equivalent (billed to your plan)`
+        + `${tokens ? `, ${tokens.toLocaleString()} tokens` : ''}.`}
     >
       {share != null && (
         <span className="usage-bar">

@@ -1,0 +1,121 @@
+"""Usage tracking: each run's own cost and tokens, plan limit readings, and the usage reports."""
+
+import json
+import sqlite3
+import time
+
+import pytest
+
+from personal_agent.config import Config
+from personal_agent.runner import run_cost, run_tokens
+from personal_agent.store import Store, _split_session_costs
+
+
+def test_a_resumed_run_costs_only_its_own_share():
+    # Claude Code reports a session's running total, earlier runs included.
+    assert run_cost(2.25, 2.20) == pytest.approx(0.05)
+    assert run_cost(0.5, None) == 0.5  # a fresh session: the total is the run's own
+    assert run_cost(0.3, 2.2) == 0.3  # a total below the last one: not the same running total
+    assert run_cost(None, 1.0) is None
+
+
+def test_tokens_keep_cache_writes_and_reads_apart():
+    usage = {"input_tokens": 4, "cache_creation_input_tokens": 120_000, "cache_read_input_tokens": 5_000,
+             "output_tokens": 300}
+    assert run_tokens(usage) == {"input_tokens": 4, "cache_write_tokens": 120_000, "cache_read_tokens": 5_000,
+                                 "output_tokens": 300}
+    assert run_tokens(None) is None
+
+
+def test_runs_record_usage_and_resumed_sessions_find_their_total(tmp_path):
+    store = Store(tmp_path / "t.db")
+    run = store.start_run("chat", "c1")
+    store.finish_run(run, 3, 2.2, False, session_id="s1", session_cost=2.2, model="claude-sonnet-5-5",
+                     input_tokens=2, cache_write_tokens=100, cache_read_tokens=1000, output_tokens=50, limit_5h=0.1,
+                     not_a_column="ignored")
+    assert store.session_cost("s1") == 2.2 and store.session_cost("other") is None
+    total = store.usage_total(0)
+    assert (total["runs"], total["cache_write_tokens"], total["output_tokens"]) == (1, 100, 50)
+    assert store.usage_groups(0, "model")[0]["key"] == "claude-sonnet-5-5"
+    with pytest.raises(ValueError):
+        store.usage_groups(0, "payload; DROP TABLE runs")
+
+
+def test_task_usage_adds_the_reviews_of_its_worktree(tmp_path):
+    store = Store(tmp_path / "t.db")
+    runs = (("task", "t1", 2.0), ("review", "repo@t1", 0.5), ("review", "repo", 9.0), ("chat", "t1", 7))
+    for kind, ref, cost in runs:
+        store.finish_run(store.start_run(kind, ref), 1, cost, False, model="claude-opus-5-5")
+    usage = store.task_usage()
+    assert set(usage) == {"t1"}
+    assert (usage["t1"]["cost_usd"], usage["t1"]["runs"], usage["t1"]["reviews"]) == (2.5, 2, 1)
+
+
+def test_limit_per_dollar_comes_from_readings_and_the_runs_between_them(tmp_path):
+    store = Store(tmp_path / "t.db")
+    now = time.time()
+    readings = [(now - 300, 0.10, 1), (now - 200, 0.30, 1), (now - 100, 0.05, 2)]  # the last is a new window
+    store.db.executemany(
+        "INSERT INTO limit_readings (ts, window, utilization, resets_at) VALUES (?, 'five_hour', ?, ?)", readings
+    )
+    store.db.execute("INSERT INTO runs (kind, started_at, ended_at, cost_usd) VALUES ('task', ?, ?, 4.0)",
+                     (now - 290, now - 250))
+    store.db.execute("INSERT INTO runs (kind, started_at, ended_at, cost_usd) VALUES ('task', ?, ?, 99)",
+                     (now - 190, now - 150))  # ends across the window reset: not counted
+    assert store.limit_per_dollar(now - 3600) == pytest.approx(0.20 / 4.0)
+    assert Store(tmp_path / "empty.db").limit_per_dollar(0) is None
+
+
+def test_limit_readings_are_kept(tmp_path):
+    store = Store(tmp_path / "t.db")
+    store.add_limit_readings({"five_hour": {"utilization": 0.4, "resetsAt": 5}, "seven_day": {"utilization": 0.1},
+                              "junk": "x"})
+    rows = store.db.execute("SELECT window, utilization FROM limit_readings ORDER BY window").fetchall()
+    assert [tuple(r) for r in rows] == [("five_hour", 0.4), ("seven_day", 0.1)]
+
+
+def test_migration_splits_running_totals_into_each_runs_share(tmp_path):
+    db = sqlite3.connect(tmp_path / "t.db")
+    db.row_factory = sqlite3.Row
+    Store(tmp_path / "t.db")  # create the schema
+    events = [
+        ("c1", {"type": "user", "text": "a", "session_id": None}, 100),
+        ("c1", {"type": "result", "cost_usd": 2.0}, 110),
+        ("c1", {"type": "user", "text": "b", "session_id": "s"}, 200),
+        ("c1", {"type": "result", "cost_usd": 2.3}, 210),
+        ("c1", {"type": "compacted", "text": "summary"}, 300),
+        ("c1", {"type": "user", "text": "c", "session_id": None}, 400),
+        ("c1", {"type": "result", "cost_usd": 0.4}, 410),
+    ]
+    for conv, payload, ts in events:
+        db.execute(
+            "INSERT INTO events (conversation_id, ts, payload) VALUES (?, ?, ?)", (conv, ts, json.dumps(payload))
+        )
+    runs = [("chat", "c1", 100, 110, 2.0), ("chat", "c1", 200, 210, 2.3), ("chat", "c1", 400, 410, 0.4),
+            ("task", "t1", 1, 2, 3.9), ("task", "t1", 3, 4, 6.6), ("task", "t2", 1, 2, 0.0), ("task", "t2", 3, 4, 2.1)]
+    db.executemany("INSERT INTO runs (kind, ref, started_at, ended_at, cost_usd) VALUES (?, ?, ?, ?, ?)", runs)
+    _split_session_costs(db)
+    results = [json.loads(r["payload"]) for r in db.execute(
+        "SELECT payload FROM events WHERE json_extract(payload, '$.type') = 'result' ORDER BY id")]
+    assert [round(r["cost_usd"], 2) for r in results] == [2.0, 0.3, 0.4]
+    assert results[1]["session_cost_usd"] == 2.3
+    costs = [round(r["cost_usd"], 2) for r in db.execute("SELECT cost_usd FROM runs ORDER BY id")]
+    assert costs == [2.0, 0.3, 0.4, 3.9, 2.7, 0.0, 2.1]
+
+
+def test_usage_report_names_what_used_it(tmp_path, monkeypatch):
+    from personal_agent import services
+    from personal_agent.routes import access
+
+    store = Store(tmp_path / "t.db")
+    monkeypatch.setattr(services, "store", store)
+    monkeypatch.setattr(services, "config", Config())
+    monkeypatch.setattr(services.bus, "rate_limits", {"five_hour": {"utilization": 0.5, "resetsAt": 1, "status": "ok"}})
+    conv = store.create_conversation(None, title="Plan the redesign")
+    store.finish_run(store.start_run("chat", conv["id"]), 2, 1.5, False, output_tokens=10)
+    store.finish_run(store.start_run("review", "repo"), 2, 0.5, False)
+    report = access.usage()
+    top = report["periods"]["5h"]["top"]
+    assert [(t["label"], t["cost_usd"]) for t in top] == [("Plan the redesign", 1.5), ("Review of repo", 0.5)]
+    assert report["periods"]["7d"]["total"]["runs"] == 2 and report["windows"]["five_hour"]["utilization"] == 0.5
+    assert access.task_usage() == {}

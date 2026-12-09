@@ -1,6 +1,7 @@
 // One WebSocket for all live events (see src/personal_agent/server.py). Reconnects on drop.
 import { notify } from './notify'
 import { hasUnsavedEdits, useApp } from './store'
+import { refreshUsageSoon } from './usage'
 import type { AdminState, AgentEvent, Approval, ApprovalRules, Conversation, QueuedMessage, Review, Task } from './types'
 
 type ServerEvent = { type: string; [key: string]: unknown }
@@ -76,6 +77,9 @@ function handle(e: ServerEvent) {
     case 'rate_limit':
       set({ windows: e.windows as typeof s.windows })
       return
+    case 'usage_changed':
+      refreshUsageSoon()
+      return
     case 'approval_request':
       if (!s.approvals.some((a) => a.id === e.id)) {
         set({ approvals: [...s.approvals, e as unknown as Approval] })
@@ -110,6 +114,7 @@ function handle(e: ServerEvent) {
       // re-sent right after this message, so start that list fresh and re-fetch everything else.
       set({ admin, restarting: false, approvals: [], streaming: {} })
       if (s.admin) s.resync().catch(() => {})
+      refreshUsageSoon()
       return
     }
     case 'admin_status':

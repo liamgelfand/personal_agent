@@ -13,6 +13,7 @@ import type { AgentEvent, AttachedFile } from '../types'
 import { FindingRow } from './ChangesPanel'
 import { markdownComponents } from '../markdown'
 import { ExternalLink } from './ExternalLink'
+import { formatDuration, formatTokens, tokenBreakdown, totalTokens } from '../usage'
 
 type ToolEvent = Extract<AgentEvent, { type: 'tool' }>
 
@@ -298,7 +299,12 @@ export function EventView({ event, edit }: { event: AgentEvent; edit?: { convId:
       return (
         <div className={`meta-line ${event.is_error ? 'error' : ''}`}>
           {event.is_error ? 'Ended with an error' : 'Completed'} · {event.num_turns} turns
+          {event.tokens && (
+            <span title={tokenBreakdown(event.tokens)}> · {formatTokens(totalTokens(event.tokens))} tokens</span>
+          )}
           {event.cost_usd != null && ` · $${event.cost_usd.toFixed(3)} API-equivalent`}
+          {event.duration_ms ? ` · ${formatDuration(event.duration_ms / 1000)}` : ''}
+          {event.model && ` · ${event.model}`}
           {event.errors?.length ? ` · ${event.errors.join('; ')}` : ''}
         </div>
       )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -22,6 +23,7 @@ from claude_agent_sdk import (
 from .bus import Bus
 from .store import Store
 
+_pending: set[asyncio.Future[Any]] = set()  # usage notices on their way out (kept from garbage collection)
 SUMMARY_KEYS = ("command", "file_path", "path", "pattern", "query", "url", "description", "title")
 
 
@@ -73,6 +75,26 @@ def context_window(model_usage: dict[str, Any] | None, model: str | None) -> int
     return entry.get("contextWindow") or None
 
 
+def run_cost(session_total: float | None, before: float | None) -> float | None:
+    """A run's own cost. Claude Code reports the session's running total, which for a resumed
+    session includes every earlier run; take off what the session had cost before this run."""
+    if session_total is None or before is None or session_total < before:
+        return session_total
+    return session_total - before
+
+
+def run_tokens(usage: dict[str, Any] | None) -> dict[str, int] | None:
+    """The tokens a run used, summed over its API calls, by kind (cache writes and reads apart)."""
+    if not usage:
+        return None
+    return {
+        "input_tokens": usage.get("input_tokens") or 0,
+        "cache_write_tokens": usage.get("cache_creation_input_tokens") or 0,
+        "cache_read_tokens": usage.get("cache_read_input_tokens") or 0,
+        "output_tokens": usage.get("output_tokens") or 0,
+    }
+
+
 def summarize_tool(name: str, args: dict[str, Any]) -> str:
     for key in SUMMARY_KEYS:
         if value := args.get(key):
@@ -85,7 +107,7 @@ async def run_agent(
     prompt_uuid: str | None = None, images: list[dict[str, Any]] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yield events: delta, text, tool, result, and session (the session ID, as soon as a main-thread
-    message reveals it, so a stopped turn still knows its session). Records cost; pushes rate limits
+    message reveals it, so a stopped turn still knows its session). Records cost and tokens; pushes rate limits
     to the bus. prompt_uuid, if given, becomes the prompt's transcript UUID (for rewinding); images
     (Messages API image blocks) go along with the prompt. The result reports how full the context
     window was after the last main-thread reply."""
@@ -93,6 +115,10 @@ async def run_agent(
     result: ResultMessage | None = None
     session_id: str | None = None
     last_main: AssistantMessage | None = None
+    cost: float | None = None
+    tokens: dict[str, int] | None = None
+    model: str | None = None
+    limit_5h: float | None = None
     try:
         async for message in _messages(prompt, options, prompt_uuid, images):
             if (
@@ -129,14 +155,24 @@ async def run_agent(
                 windows = (message.rate_limit_info.raw or {}).get("unifiedWindows")
                 if windows:
                     bus.rate_limits = windows
+                    store.add_limit_readings(windows)
+                    if limit_5h is None and isinstance(windows.get("five_hour"), dict):
+                        limit_5h = windows["five_hour"].get("utilization")
                     await bus.publish({"type": "rate_limit", "windows": windows})
             elif isinstance(message, ResultMessage):
                 result = message
+                cost = run_cost(message.total_cost_usd, store.session_cost(options.resume) if options.resume else None)
+                tokens = run_tokens(message.usage)
+                model = (last_main.model if last_main else None) or next(iter(message.model_usage or {}), None)
                 yield {
                     "type": "result",
                     "is_error": message.is_error,
                     "num_turns": message.num_turns,
-                    "cost_usd": message.total_cost_usd,
+                    "cost_usd": cost,
+                    "session_cost_usd": message.total_cost_usd,
+                    "tokens": tokens,
+                    "model": model,
+                    "duration_ms": message.duration_ms,
                     "errors": message.errors,
                     "session_id": message.session_id,
                     "structured_output": message.structured_output,
@@ -148,6 +184,15 @@ async def run_agent(
         store.finish_run(
             run_id,
             result.num_turns if result else 0,
-            result.total_cost_usd if result else None,
+            cost,
             result.is_error if result else True,
+            session_id=result.session_id if result else None,
+            session_cost=result.total_cost_usd if result else None,
+            model=model,
+            limit_5h=limit_5h,
+            **(tokens or {}),
         )
+        # Not awaited: this runs while a stopped run unwinds too, where awaiting could be cut short.
+        notice = asyncio.ensure_future(bus.publish({"type": "usage_changed", "kind": kind, "ref": ref}))
+        _pending.add(notice)
+        notice.add_done_callback(_pending.discard)

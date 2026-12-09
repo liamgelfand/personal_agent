@@ -1,5 +1,5 @@
 import type {
-  AdminState, AgentEvent, ApprovalRules, BranchState, Commit, ModelChoices, ScheduleInfo, AuthStatus, Conversation, GitStatus, Mode, RemoteInfo, Repo, Review, SearchMatch, Task,
+  AdminState, AgentEvent, TaskUsage, UsageReport, ApprovalRules, BranchState, Commit, ModelChoices, ScheduleInfo, AuthStatus, Conversation, GitStatus, Mode, RemoteInfo, Repo, Review, SearchMatch, Task,
   WorkspaceRef,
 } from './types'
 
@@ -56,6 +56,8 @@ export const api = {
     request('POST', `/api/conversations/${id}/edit`, { index, text }),
   compactConversation: (id: string) => request('POST', `/api/conversations/${id}/compact`),
   models: () => request<ModelChoices>('GET', '/api/models'),
+  usage: () => request<UsageReport>('GET', '/api/usage'),
+  taskUsage: () => request<Record<string, TaskUsage>>('GET', '/api/usage/tasks'),
   openUrl: (url: string) => request('POST', '/api/open-url', { url }),
 
   tasks: () => request<Task[]>('GET', '/api/tasks'),

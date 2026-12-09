@@ -95,6 +95,13 @@ http://127.0.0.1:5173.
   too, with `follow_up_task`). At most `max_parallel_tasks` tasks (default 2) work at once; the
   rest wait in a queue. Before anything is pushed, the added lines are scanned for credentials
   (private keys, GitHub/AWS/Anthropic/OpenAI/Slack/Google/Stripe keys); a hit stops the push.
+- **Usage**: each task shows the tokens it used, its API-equivalent cost and its estimated share
+  of a 5-hour limit (token kinds, turns, agent time and models on hover), and each run's log line
+  says the same. The plan meter in the top bar opens a breakdown for the last 5 hours, day or
+  week: the plan limits over time, the token mix (cache writes cost about 20 times a read),
+  what used the most, usage by kind and by model, and notes on what drove it. The limit share is
+  estimated from how far the limit has risen per dollar of usage; Claude used elsewhere on the
+  same plan makes it run high.
 - **Best of N**: for a change where the approach is unclear, ask for 2 or 3 attempts (the
   orchestrator's `start_task` takes `attempts`). Each runs as its own task; once all have finished,
   a read-only judge compares their diffs and reviews, and only the chosen one gets a PR.
