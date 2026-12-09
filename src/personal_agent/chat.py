@@ -67,7 +67,10 @@ START_TASK_SCHEMA = {
     "required": ["repo", "title", "spec"],
 }
 # What a turn's result event keeps: how it ended, its cost, and how full the context window got.
-RESULT_FIELDS = ("type", "is_error", "num_turns", "cost_usd", "errors", "context_tokens", "context_window")
+RESULT_FIELDS = (
+    "type", "is_error", "num_turns", "cost_usd", "session_cost_usd", "errors", "context_tokens", "context_window",
+    "tokens", "model", "duration_ms",
+)
 # Claude Code refuses a truncating resume whose discarded range holds more than the dropped turn.
 FORK_REJECTED = "Resume rejected by --resume-drops-turn:"
 

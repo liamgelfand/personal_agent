@@ -1,10 +1,11 @@
-import { ChevronRight, SquareTerminal } from 'lucide-react'
+import { ChevronRight, Gauge, SquareTerminal } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { useApp } from '../store'
 import type { AuthStatus } from '../types'
 import { PermissionsPanel } from './PermissionsPanel'
 import { PhonePanel } from './PhonePanel'
+import { UsagePanel } from './UsagePanel'
 
 const WINDOW_LABELS: Record<string, string> = { five_hour: '5-hour', seven_day: 'Weekly' }
 
@@ -20,6 +21,7 @@ export function TopBar() {
   // Only tasks that still have a worktree can be opened as a workspace.
   const repoTasks = tasks.filter((t) => t.repo === workspace?.repo && t.status !== 'discarded' && t.status !== 'merged')
   const [auth, setAuth] = useState<AuthStatus | null>(null)
+  const [usageOpen, setUsageOpen] = useState(false)
 
   useEffect(() => {
     api.auth().then(setAuth, () => setAuth(null))
@@ -55,17 +57,19 @@ export function TopBar() {
       </select>
       {workspace?.task && <span className="tag">Task worktree</span>}
       <div className="spacer" />
-      <div className="usage" title="Claude plan usage">
+      <button type="button" className="usage" title="Claude plan usage: open the usage breakdown" onClick={() => setUsageOpen(true)}>
+        {Object.keys(windows).length === 0 && <span className="usage-item"><Gauge size={13} /> Usage</span>}
         {Object.entries(windows).map(([key, w]) => (
-          <div key={key} className="usage-item" title={`Resets ${new Date(w.resetsAt * 1000).toLocaleString()}`}>
+          <span key={key} className="usage-item" title={`Resets ${new Date(w.resetsAt * 1000).toLocaleString()}`}>
             <span>{WINDOW_LABELS[key] ?? key}</span>
-            <div className="usage-bar">
-              <div className={`usage-fill ${w.utilization > 0.8 ? 'hot' : ''}`} style={{ width: `${Math.min(100, w.utilization * 100)}%` }} />
-            </div>
+            <span className="usage-bar">
+              <span className={`usage-fill ${w.utilization > 0.8 ? 'hot' : ''}`} style={{ width: `${Math.min(100, w.utilization * 100)}%` }} />
+            </span>
             <span className="num">{Math.round(w.utilization * 100)}%</span>
-          </div>
+          </span>
         ))}
-      </div>
+      </button>
+      {usageOpen && <UsagePanel onClose={() => setUsageOpen(false)} />}
       {auth && (
         <span
           className={`billing ${onPlan ? '' : 'warn'}`}

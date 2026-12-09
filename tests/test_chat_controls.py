@@ -45,7 +45,9 @@ def chat(tmp_path, monkeypatch):
         await hold.wait()
         yield {"type": "text", "agent": "main", "text": f"reply {len(calls)}"}
         yield {"type": "result", "is_error": False, "num_turns": 1, "cost_usd": 0.5, "errors": None,
-               "session_id": f"s{len(calls)}", "context_tokens": 40_000, "context_window": 200_000}
+               "session_id": f"s{len(calls)}", "context_tokens": 40_000, "context_window": 200_000,
+               "tokens": {"input_tokens": 1, "cache_write_tokens": 2, "cache_read_tokens": 3, "output_tokens": 4},
+               "model": "claude-sonnet-5-5", "duration_ms": 1200}
 
     monkeypatch.setattr(chat_module, "run_agent", fake_agent)
     store = Store(tmp_path / "t.db")
@@ -295,3 +297,4 @@ async def test_turn_results_keep_the_context_size(chat):
     await chat.settle()
     result = [e for e in chat.store.events(conversation_id=chat.conv) if e["type"] == "result"][0]
     assert (result["context_tokens"], result["context_window"], result["cost_usd"]) == (40_000, 200_000, 0.5)
+    assert result["tokens"]["output_tokens"] == 4 and result["model"] == "claude-sonnet-5-5"

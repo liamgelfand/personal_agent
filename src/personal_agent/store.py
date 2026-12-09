@@ -80,6 +80,14 @@ CREATE TABLE IF NOT EXISTS runs (
     cost_usd REAL,
     is_error INTEGER
 );
+-- Plan limit readings, one per window each time Claude Code reports them (at the start of a run).
+CREATE TABLE IF NOT EXISTS limit_readings (
+    ts REAL NOT NULL,
+    window TEXT NOT NULL,      -- five_hour, seven_day, ...
+    utilization REAL NOT NULL, -- 0-1
+    resets_at REAL
+);
+CREATE INDEX IF NOT EXISTS limit_readings_ts ON limit_readings (window, ts);
 CREATE TABLE IF NOT EXISTS schedule_runs (
     name TEXT PRIMARY KEY,     -- a schedule from config.yaml
     last_run REAL NOT NULL     -- the due time (epoch seconds) of its latest run
@@ -122,8 +130,57 @@ def _index_event_text(db: sqlite3.Connection) -> None:
     )
 
 
+def _split_session_costs(db: sqlite3.Connection) -> None:
+    """Version 3: costs recorded for resumed sessions were the session's running total.
+
+    Claude Code reports total_cost_usd for the whole session, earlier turns included, so every
+    resumed chat turn and every resumed task run counted all the runs before it again. Keep each
+    run's own share instead.
+    """
+    # Chats: a turn whose message went to an existing session resumed it, so its total includes
+    # the previous turn's. A compaction starts a new session.
+    owners = db.execute(
+        "SELECT DISTINCT conversation_id FROM events WHERE conversation_id IS NOT NULL "
+        "AND json_extract(payload, '$.type') = 'result'"
+    ).fetchall()
+    for (conv_id,) in owners:
+        before: float | None = None
+        resumed = False
+        for row in db.execute(
+            "SELECT id, ts, payload FROM events WHERE conversation_id = ? ORDER BY id", (conv_id,)
+        ).fetchall():
+            event = json.loads(row["payload"])
+            if event["type"] == "user":
+                resumed = bool(event.get("session_id"))
+            elif event["type"] == "compacted":
+                before = None
+            elif event["type"] == "result" and (total := event.get("cost_usd")) is not None:
+                if resumed and before is not None and total >= before:
+                    event["cost_usd"], event["session_cost_usd"] = total - before, total
+                    db.execute("UPDATE events SET payload = ? WHERE id = ?", (json.dumps(event), row["id"]))
+                    db.execute(
+                        "UPDATE runs SET cost_usd = ?, session_cost = ? WHERE kind = 'chat' AND ref = ? "
+                        "AND ABS(cost_usd - ?) < 1e-9 AND ABS(COALESCE(ended_at, started_at) - ?) < 30",
+                        (total - before, total, conv_id, total, row["ts"]),
+                    )
+                before = total
+    # Tasks: each run after the first resumes the implementer's session (fix rounds, follow-ups,
+    # restarts), so a total at or above the run before it includes that run.
+    before_by_task: dict[str, float] = {}
+    for row in db.execute("SELECT id, ref, cost_usd FROM runs WHERE kind = 'task' ORDER BY id").fetchall():
+        total = row["cost_usd"]
+        if total is None:
+            continue
+        before = before_by_task.get(row["ref"])
+        if before and total >= before:
+            db.execute(
+                "UPDATE runs SET cost_usd = ?, session_cost = ? WHERE id = ?", (total - before, total, row["id"])
+            )
+        before_by_task[row["ref"]] = total
+
+
 # Data migrations, applied once each in order; PRAGMA user_version counts how many have run.
-MIGRATIONS = (_unlink_conversations, _index_event_text)
+MIGRATIONS = (_unlink_conversations, _index_event_text, _split_session_costs)
 
 
 def _match_query(text: str) -> str | None:
@@ -138,6 +195,19 @@ def _match_query(text: str) -> str | None:
 def _row(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row else None
 
+
+RUN_USAGE_COLUMNS = (
+    "session_id", "session_cost", "model", "input_tokens", "cache_write_tokens", "cache_read_tokens",
+    "output_tokens", "limit_5h",
+)
+# The usage figures every usage query returns, summed over the runs it selects.
+USAGE_TOTALS = (
+    "COUNT(*) AS runs, COALESCE(SUM(cost_usd), 0) AS cost_usd, COALESCE(SUM(num_turns), 0) AS turns, "
+    "COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens, "
+    "COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, "
+    "COALESCE(SUM(COALESCE(ended_at, started_at) - started_at), 0) AS seconds, "
+    "COALESCE(SUM(is_error), 0) AS errors, MIN(started_at) AS first_at, MAX(started_at) AS last_at"
+)
 
 # Task columns stored as JSON text and handed out decoded.
 TASK_JSON_COLUMNS = ("pr_checks",)
@@ -194,6 +264,20 @@ class Store:
             if name not in task_columns:
                 with self.db:
                     self.db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {ddl}")
+        run_columns = {r["name"] for r in self.db.execute("PRAGMA table_info(runs)")}
+        for name, ddl in (
+            ("session_id", "TEXT"),
+            ("session_cost", "REAL"),  # the session's running total as Claude Code reports it
+            ("model", "TEXT"),
+            ("input_tokens", "INTEGER"),
+            ("cache_write_tokens", "INTEGER"),
+            ("cache_read_tokens", "INTEGER"),
+            ("output_tokens", "INTEGER"),
+            ("limit_5h", "REAL"),  # the 5-hour limit's utilization (0-1) when the run started
+        ):
+            if name not in run_columns:
+                with self.db:
+                    self.db.execute(f"ALTER TABLE runs ADD COLUMN {name} {ddl}")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
         for number, migration in enumerate(MIGRATIONS, 1):
             if version < number:
@@ -374,11 +458,35 @@ class Store:
             )
         return cur.lastrowid
 
-    def finish_run(self, run_id: int, num_turns: int, cost_usd: float | None, is_error: bool) -> None:
+    def finish_run(
+        self, run_id: int, num_turns: int, cost_usd: float | None, is_error: bool, **usage: Any,
+    ) -> None:
+        """usage: any of session_id, session_cost, model, the four token counts, limit_5h."""
+        fields = {k: v for k, v in usage.items() if k in RUN_USAGE_COLUMNS}
+        sets = "".join(f", {k} = ?" for k in fields)
         with self.db:
             self.db.execute(
-                "UPDATE runs SET ended_at = ?, num_turns = ?, cost_usd = ?, is_error = ? WHERE id = ?",
-                (time.time(), num_turns, cost_usd, int(is_error), run_id),
+                f"UPDATE runs SET ended_at = ?, num_turns = ?, cost_usd = ?, is_error = ?{sets} WHERE id = ?",
+                (time.time(), num_turns, cost_usd, int(is_error), *fields.values(), run_id),
+            )
+
+    def session_cost(self, session_id: str) -> float | None:
+        """The running total Claude Code last reported for a session, to take a resumed run's own share."""
+        row = self.db.execute(
+            "SELECT session_cost FROM runs WHERE session_id = ? AND session_cost IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+        return row["session_cost"] if row else None
+
+    def add_limit_readings(self, windows: dict[str, Any]) -> None:
+        now = time.time()
+        rows = [
+            (now, name, float(w["utilization"]), w.get("resetsAt"))
+            for name, w in windows.items() if isinstance(w, dict) and w.get("utilization") is not None
+        ]
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO limit_readings (ts, window, utilization, resets_at) VALUES (?, ?, ?, ?)", rows
             )
 
     def usage_since(self, since: float) -> dict[str, float]:
@@ -387,3 +495,51 @@ class Store:
             (since,),
         ).fetchone()
         return {"runs": row["runs"], "cost_usd": row["cost"]}
+
+    def limit_per_dollar(self, since: float) -> float | None:
+        """How much of the 5-hour limit a dollar of API-equivalent usage has used up lately.
+
+        Between two readings in the same window, the limit rose by some amount while runs that
+        ended in between cost some dollars; the ratio over all such pairs. Use of the same plan
+        elsewhere (Claude Code in a terminal, claude.ai) also raises the limit, so this errs high.
+        """
+        readings = self.db.execute(
+            "SELECT ts, utilization, resets_at FROM limit_readings WHERE window = 'five_hour' AND ts >= ? ORDER BY ts",
+            (since,),
+        ).fetchall()
+        rise = cost = 0.0
+        for a, b in zip(readings, readings[1:], strict=False):
+            if a["resets_at"] != b["resets_at"] or b["utilization"] < a["utilization"]:
+                continue
+            spent = self.db.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM runs WHERE ended_at > ? AND ended_at <= ?", (a["ts"], b["ts"])
+            ).fetchone()[0]
+            if spent > 0:
+                rise += b["utilization"] - a["utilization"]
+                cost += spent
+        return rise / cost if cost >= 1 and rise > 0 else None
+
+    def usage_groups(self, since: float, by: str) -> list[dict[str, Any]]:
+        """Usage totals since a time, grouped by "kind", "model", or "ref" (a chat, task or review)."""
+        if by not in ("kind", "model", "ref"):
+            raise ValueError(by)
+        return [dict(r) for r in self.db.execute(
+            f"SELECT {by} AS key, {USAGE_TOTALS}, MIN(kind) AS kind FROM runs WHERE started_at >= ? "
+            f"GROUP BY {by} ORDER BY cost_usd DESC",
+            (since,),
+        )]
+
+    def usage_total(self, since: float) -> dict[str, Any]:
+        return dict(self.db.execute(f"SELECT {USAGE_TOTALS} FROM runs WHERE started_at >= ?", (since,)).fetchone())
+
+    def task_usage(self) -> dict[str, dict[str, Any]]:
+        """Usage per task, all time: its implementer runs, plus the reviews of its worktree (ref repo@task)."""
+        rows = self.db.execute(
+            f"SELECT CASE WHEN kind = 'review' THEN substr(ref, instr(ref, '@') + 1) ELSE ref END AS task, "
+            f"{USAGE_TOTALS}, SUM(kind = 'review') AS reviews, GROUP_CONCAT(DISTINCT model) AS models "
+            "FROM runs WHERE (kind = 'task' OR (kind = 'review' AND ref LIKE '%@%')) GROUP BY task"
+        )
+        return {r["task"]: dict(r) for r in rows}
+
+    def usage_of(self, ref: str) -> dict[str, Any]:
+        return dict(self.db.execute(f"SELECT {USAGE_TOTALS} FROM runs WHERE ref = ?", (ref,)).fetchone())

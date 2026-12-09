@@ -116,13 +116,66 @@ async def auth_status() -> dict:
             "api_key_in_env": any(os.environ.get(v) for v in services.API_CREDENTIAL_VARS)}
 
 
+USAGE_PERIODS = {"5h": 5 * 3600, "24h": 86400, "7d": 7 * 86400}
+
+
+def _run_label(kind: str, ref: str | None) -> tuple[str, str | None]:
+    """A readable name for what a run belonged to, and the task it belongs to if any."""
+    store = services.store
+    if kind == "review" and ref and "@" in ref:
+        task = store.task(ref.split("@", 1)[1])
+        return (f"Review: {task['title']}" if task else f"Review of {ref}"), task["id"] if task else None
+    if kind == "review":
+        return f"Review of {ref}", None
+    if kind in ("task", "judge") and ref and (task := store.task(ref)):
+        return task["title"], task["id"]
+    if ref and (conv := store.conversation(ref)):
+        return conv["title"], None
+    return f"{kind} {ref or ''}".strip(), None
+
+
 @router.get("/api/usage")
 def usage() -> dict:
+    """What the agent's runs used: totals, by kind, by model and the biggest users, per period.
+
+    Costs are API-equivalent dollars (what the same tokens would cost on the API); on a plan they
+    are a measure of how much of its limits a run used, not a bill.
+    """
     now = time.time()
+    store = services.store
+    periods = {}
+    for name, seconds in USAGE_PERIODS.items():
+        since = now - seconds
+        top = []
+        for row in store.usage_groups(since, "ref")[:12]:
+            label, task_id = _run_label(row["kind"], row["key"])
+            top.append({**row, "label": label, "task_id": task_id})
+        periods[name] = {
+            "total": store.usage_total(since),
+            "by_kind": store.usage_groups(since, "kind"),
+            "by_model": store.usage_groups(since, "model"),
+            "top": top,
+        }
+    history = store.db.execute(
+        "SELECT ts, utilization, resets_at FROM limit_readings WHERE window = 'five_hour' AND ts >= ? ORDER BY ts",
+        (now - 86400,),
+    ).fetchall()
     return {
-        "last_5h": services.store.usage_since(now - 5 * 3600),
-        "last_7d": services.store.usage_since(now - 7 * 86400),
         "windows": services.bus.rate_limits,
+        "limit_per_dollar": store.limit_per_dollar(now - 7 * 86400),
+        "periods": periods,
+        "history": [dict(r) for r in history],
+    }
+
+
+@router.get("/api/usage/tasks")
+def task_usage() -> dict:
+    """Usage per task (its implementer runs and its reviews), with an estimate of its share of the
+    5-hour limit from how much of the limit a dollar of usage has used up lately."""
+    per_dollar = services.store.limit_per_dollar(time.time() - 7 * 86400)
+    return {
+        task_id: {**u, "limit_share": u["cost_usd"] * per_dollar if per_dollar else None}
+        for task_id, u in services.store.task_usage().items()
     }
 
 

@@ -72,6 +72,7 @@ export type AgentEvent =
   | { type: 'tool'; agent: string; name: string; summary: string; subagent: string | null }
   | {
       type: 'result'; is_error: boolean; num_turns: number; cost_usd: number | null; errors: string[] | null
+      tokens?: TokenCounts | null; model?: string | null; duration_ms?: number | null
       context_tokens?: number | null; context_window?: number | null // how full the context window got
     }
   | { type: 'compacted'; text: string } // the chat's session was replaced by this summary
@@ -134,6 +135,26 @@ export type AuthStatus = {
 export type ApprovalRules = { auto_approve: boolean; rules: string[] }
 
 export type UsageWindow = { utilization: number; resetsAt: number; status: string }
+
+// Tokens by kind: cache writes and reads apart, since a write costs about 20 times a read.
+export type TokenCounts = { input_tokens: number; cache_write_tokens: number; cache_read_tokens: number; output_tokens: number }
+
+// What a set of agent runs used. cost_usd is API-equivalent: on a plan, a measure of its limits.
+export type UsageTotals = TokenCounts & {
+  runs: number; cost_usd: number; turns: number; seconds: number; errors: number
+  first_at: number | null; last_at: number | null
+}
+export type UsageGroup = UsageTotals & { key: string | null; kind: string }
+export type UsageTop = UsageGroup & { label: string; task_id: string | null }
+export type UsagePeriod = { total: UsageTotals; by_kind: UsageGroup[]; by_model: UsageGroup[]; top: UsageTop[] }
+export type UsageReport = {
+  windows: Record<string, UsageWindow>
+  limit_per_dollar: number | null // share (0-1) of the 5-hour limit a dollar of usage has used up lately
+  periods: Record<'5h' | '24h' | '7d', UsagePeriod>
+  history: { ts: number; utilization: number; resets_at: number | null }[]
+}
+// A task's usage: its implementer runs and its reviews. limit_share: estimated share (0-1) of the 5-hour limit.
+export type TaskUsage = UsageTotals & { reviews: number; models: string | null; limit_share: number | null }
 
 export type Approval = {
   id: string

@@ -16,6 +16,7 @@ import { TopBar } from './components/TopBar'
 import { connect } from './socket'
 import { hasUnsavedEdits, useApp } from './store'
 import { ACTIVE_STATUSES, useTaskNotices } from './tasks'
+import { refreshUsageSoon } from './usage'
 import type { MobileView, SideTab } from './types'
 
 const SIDE_TABS: { id: SideTab; label: string }[] = [
@@ -184,6 +185,7 @@ export default function App() {
 
   useEffect(() => {
     useApp.getState().init().catch(useApp.getState().showError)
+    refreshUsageSoon()
     connect()
   }, [])
 
