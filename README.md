@@ -92,9 +92,13 @@ http://127.0.0.1:5173.
 - **Tasks**: follow a task's log, open its worktree, stop it, merge it into your checkout,
   open a pull request, or discard it. Under a finished task's log, ask it for more: it continues
   in the same worktree, is reviewed again, and pushes to the same PR (the orchestrator can do this
-  too, with `follow_up_task`). At most `max_parallel_tasks` tasks (default 2) work at once; the
-  rest wait in a queue. Before anything is pushed, the added lines are scanned for credentials
+  too, with `follow_up_task`). At most `max_parallel_tasks` tasks (default 2; 0 for no limit) work
+  at once; the rest wait in a queue. New tasks also wait while the 5-hour plan limit is at least
+  `pause_tasks_at` full (default 85%), so they don't start only to stop at the limit midway. Before anything is pushed, the added lines are scanned for credentials
   (private keys, GitHub/AWS/Anthropic/OpenAI/Slack/Google/Stripe keys); a hit stops the push.
+- **Long chats compact themselves**: once a chat's context passes `compact_chats_above` tokens
+  (default 100,000), the next message first replaces the session with a summary. Every model call
+  reads the whole context again, so a long chat otherwise costs more on every turn.
 - **Usage**: each task shows the tokens it used, its API-equivalent cost and its estimated share
   of a 5-hour limit (token kinds, turns, agent time and models on hover), and each run's log line
   says the same. The plan meter in the top bar opens a breakdown for the last 5 hours, day or

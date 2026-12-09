@@ -119,3 +119,69 @@ def test_usage_report_names_what_used_it(tmp_path, monkeypatch):
     assert [(t["label"], t["cost_usd"]) for t in top] == [("Plan the redesign", 1.5), ("Review of repo", 0.5)]
     assert report["periods"]["7d"]["total"]["runs"] == 2 and report["windows"]["five_hour"]["utilization"] == 0.5
     assert access.task_usage() == {}
+
+
+def test_the_first_resume_after_tracking_began_subtracts_the_last_untracked_total(tmp_path):
+    store = Store(tmp_path / "t.db")
+    store.finish_run(store.start_run("chat", "c1"), 2, 2.2, False)  # before runs kept their session
+    assert store.legacy_session_cost("chat", "c1") == 2.2 and store.legacy_session_cost("chat", "other") is None
+    store.finish_run(store.start_run("chat", "c1"), 2, 0.8, False, session_id="s1", session_cost=3.0)
+    assert store.legacy_session_cost("chat", "c1") is None  # from here on the session is known
+    assert store.session_cost("s1") == 3.0
+
+
+def test_migration_fixes_the_first_tracked_run_of_a_resumed_session(tmp_path):
+    from personal_agent.store import _split_first_tracked_costs
+
+    db = sqlite3.connect(tmp_path / "t.db")
+    db.row_factory = sqlite3.Row
+    Store(tmp_path / "t.db")
+    events = [
+        ({"type": "user", "text": "a", "session_id": "s"}, 100),
+        ({"type": "result", "cost_usd": 0.03, "session_cost_usd": 2.2}, 110),
+        ({"type": "user", "text": "b", "session_id": "s"}, 200),
+        ({"type": "result", "cost_usd": 2.98, "session_cost_usd": 2.98, "tokens": {}}, 210),
+        ({"type": "user", "text": "c", "session_id": "s"}, 300),
+        ({"type": "result", "cost_usd": 0.05, "session_cost_usd": 3.03, "tokens": {}}, 310),
+    ]
+    for payload, ts in events:
+        db.execute("INSERT INTO events (conversation_id, ts, payload) VALUES ('c1', ?, ?)", (ts, json.dumps(payload)))
+    runs = [("chat", "c1", 200, 210, 2.98, 2.98, "s"), ("chat", "c1", 300, 310, 0.05, 3.03, "s"),
+            ("task", "t1", 1, 2, 3.9, None, None), ("task", "t1", 3, 4, 6.6, 6.6, "x"),
+            ("task", "t2", 1, 2, 4.2, 4.2, "y")]
+    db.executemany(
+        "INSERT INTO runs (kind, ref, started_at, ended_at, cost_usd, session_cost, session_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)", runs,
+    )
+    _split_first_tracked_costs(db)
+    results = [json.loads(r["payload"])["cost_usd"] for r in db.execute(
+        "SELECT payload FROM events WHERE json_extract(payload, '$.type') = 'result' ORDER BY id")]
+    assert [round(c, 2) for c in results] == [0.03, 0.78, 0.05]
+    assert [round(r[0], 2) for r in db.execute("SELECT cost_usd FROM runs ORDER BY id")] == [0.78, 0.05, 3.9, 2.7, 4.2]
+
+
+async def test_new_tasks_wait_while_the_five_hour_limit_is_nearly_used(tmp_path, monkeypatch):
+    import asyncio
+
+    from personal_agent import tasks as tasks_module
+    from personal_agent.bus import Bus
+
+    bus = Bus()
+    manager = tasks_module.TaskManager(Config(workspace=tmp_path, max_parallel_tasks=0), Store(tmp_path / "t.db"), bus)
+    emitted = []
+
+    async def emit(task_id, event):
+        emitted.append(event["text"])
+
+    monkeypatch.setattr(manager, "_emit", emit)
+    monkeypatch.setattr(tasks_module, "LIMIT_POLL_S", 0.01)
+    assert manager.slots._value == tasks_module.UNLIMITED_SLOTS  # 0: no limit on tasks at once
+    later = time.time() + 3600
+    bus.rate_limits = {"five_hour": {"utilization": 0.9, "resetsAt": later}}
+    waiting = asyncio.create_task(manager._wait_for_slot("t1"))
+    await asyncio.sleep(0.05)
+    assert not waiting.done() and emitted[0].startswith("Waiting for the 5-hour limit: 90% used")
+    bus.rate_limits = {"five_hour": {"utilization": 0.1, "resetsAt": later}}
+    await asyncio.wait_for(waiting, 1)
+    bus.rate_limits = {"five_hour": {"utilization": 0.99, "resetsAt": time.time() - 1}}  # already reset
+    await asyncio.wait_for(manager._wait_for_slot("t2"), 1)

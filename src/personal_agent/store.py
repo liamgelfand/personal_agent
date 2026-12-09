@@ -179,8 +179,54 @@ def _split_session_costs(db: sqlite3.Connection) -> None:
         before_by_task[row["ref"]] = total
 
 
+def _split_first_tracked_costs(db: sqlite3.Connection) -> None:
+    """Version 4: the first run of a chat or task after version 3 resumed a session whose earlier
+    runs had no session recorded, so it kept the session's running total. Take off the total the
+    run before it had reached."""
+    for conv_id, in db.execute(
+        "SELECT DISTINCT conversation_id FROM events WHERE conversation_id IS NOT NULL "
+        "AND payload LIKE '%session_cost_usd%'"
+    ).fetchall():
+        before: float | None = None
+        resumed = False
+        for row in db.execute(
+            "SELECT id, ts, payload FROM events WHERE conversation_id = ? ORDER BY id", (conv_id,)
+        ).fetchall():
+            event = json.loads(row["payload"])
+            if event["type"] == "user":
+                resumed = bool(event.get("session_id"))
+            elif event["type"] == "compacted":
+                before = None
+            elif event["type"] == "result" and (cost := event.get("cost_usd")) is not None:
+                total = event.get("session_cost_usd", cost)
+                if "tokens" in event:  # the first run with tracked usage: fix it if needed, then stop
+                    if resumed and before is not None and cost == total and total >= before:
+                        event["cost_usd"] = total - before
+                        db.execute("UPDATE events SET payload = ? WHERE id = ?", (json.dumps(event), row["id"]))
+                        db.execute(
+                            "UPDATE runs SET cost_usd = ? WHERE kind = 'chat' AND ref = ? AND ABS(cost_usd - ?) < 1e-9 "
+                            "AND ABS(COALESCE(ended_at, started_at) - ?) < 30",
+                            (total - before, conv_id, total, row["ts"]),
+                        )
+                    break
+                before = total
+    for ref, in db.execute("SELECT DISTINCT ref FROM runs WHERE kind = 'task' AND session_id IS NOT NULL").fetchall():
+        runs = db.execute(
+            "SELECT id, cost_usd, session_cost, session_id FROM runs WHERE kind = 'task' AND ref = ? ORDER BY id",
+            (ref,),
+        ).fetchall()
+        first = next((i for i, r in enumerate(runs) if r["session_id"]), None)
+        if not first:
+            continue
+        run, prev = runs[first], runs[first - 1]
+        before = prev["session_cost"] if prev["session_cost"] is not None else prev["cost_usd"]
+        cost = run["cost_usd"]
+        if before and cost is not None and cost == run["session_cost"] and cost >= before:
+            db.execute("UPDATE runs SET cost_usd = ? WHERE id = ?", (cost - before, run["id"]))
+
+
 # Data migrations, applied once each in order; PRAGMA user_version counts how many have run.
-MIGRATIONS = (_unlink_conversations, _index_event_text, _split_session_costs)
+MIGRATIONS = (_unlink_conversations, _index_event_text, _split_session_costs, _split_first_tracked_costs)
 
 
 def _match_query(text: str) -> str | None:
@@ -477,6 +523,20 @@ class Store:
             (session_id,),
         ).fetchone()
         return row["session_cost"] if row else None
+
+    def legacy_session_cost(self, kind: str, ref: str | None) -> float | None:
+        """The running total after a chat's or task's last run recorded before runs kept their session,
+        for its first resume after that: that run's session is the one being resumed."""
+        if ref is None or self.db.execute(
+            "SELECT 1 FROM runs WHERE kind = ? AND ref = ? AND session_id IS NOT NULL LIMIT 1", (kind, ref)
+        ).fetchone():
+            return None
+        row = self.db.execute(
+            "SELECT COALESCE(session_cost, cost_usd) AS total FROM runs WHERE kind = ? AND ref = ? "
+            "AND ended_at IS NOT NULL ORDER BY id DESC LIMIT 1",
+            (kind, ref),
+        ).fetchone()
+        return row["total"] if row else None
 
     def add_limit_readings(self, windows: dict[str, Any]) -> None:
         now = time.time()

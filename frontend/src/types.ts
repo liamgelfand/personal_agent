@@ -75,7 +75,7 @@ export type AgentEvent =
       tokens?: TokenCounts | null; model?: string | null; duration_ms?: number | null
       context_tokens?: number | null; context_window?: number | null // how full the context window got
     }
-  | { type: 'compacted'; text: string } // the chat's session was replaced by this summary
+  | { type: 'compacted'; text: string; auto?: boolean } // the chat's session was replaced by this summary (auto: because its context grew large)
   | { type: 'task_link'; task_id: string; title: string }
   | { type: 'review'; agent: string; review: Review }
   | { type: 'error'; message: string }

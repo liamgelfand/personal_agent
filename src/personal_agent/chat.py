@@ -244,23 +244,44 @@ class ChatManager:
             raise ValueError("there is nothing to compact yet")
         self.running[conv_id] = asyncio.create_task(self._compact(conv_id, events))
 
+    async def _summarize(self, conv_id: str, events: list[dict[str, Any]], auto: bool = False) -> bool:
+        """Write a summary of the chat and drop its session: the next turn starts a new session from it."""
+        options = ClaudeAgentOptions(
+            model=self.config.models.orchestrator, system_prompt=COMPACT_SYSTEM,
+            tools=[], max_turns=1, setting_sources=[],
+        )
+        prompt = COMPACT_PROMPT.format(transcript=_fresh_context(events, COMPACT_INPUT_CHARS))
+        summary = None
+        async for event in run_agent(options, prompt, self.store, self.bus, "compact", conv_id):
+            if event["type"] == "result" and not event["is_error"]:
+                summary = (event["result"] or "").strip() or None
+        if not summary:
+            await self._emit(conv_id, {"type": "error", "message": "Could not summarize the conversation."})
+            return False
+        self.store.update_conversation(conv_id, session_id=None)
+        await self._emit(conv_id, {"type": "compacted", "text": summary, "auto": auto})
+        return True
+
+    def _needs_compaction(self, conv: dict[str, Any], events: list[dict[str, Any]]) -> bool:
+        """Whether the chat's context has grown past compact_chats_above since it last started fresh.
+
+        Every model call of a turn reads the whole context again, so a long chat makes every later
+        turn cost more; past the threshold, a summary is cheaper than carrying the history.
+        """
+        limit = self.config.compact_chats_above
+        if not limit or not conv["session_id"]:
+            return False
+        for e in reversed(events):
+            if e["type"] == "compacted":
+                return False
+            if e["type"] == "result" and e.get("context_tokens"):
+                return e["context_tokens"] > limit
+        return False
+
     async def _compact(self, conv_id: str, events: list[dict[str, Any]]) -> None:
         try:
             await self.bus.publish({"type": "chat_status", "conversation_id": conv_id, "busy": True})
-            options = ClaudeAgentOptions(
-                model=self.config.models.orchestrator, system_prompt=COMPACT_SYSTEM,
-                tools=[], max_turns=1, setting_sources=[],
-            )
-            prompt = COMPACT_PROMPT.format(transcript=_fresh_context(events, COMPACT_INPUT_CHARS))
-            summary = None
-            async for event in run_agent(options, prompt, self.store, self.bus, "compact", conv_id):
-                if event["type"] == "result" and not event["is_error"]:
-                    summary = (event["result"] or "").strip() or None
-            if not summary:
-                await self._emit(conv_id, {"type": "error", "message": "Could not summarize the conversation."})
-                return
-            self.store.update_conversation(conv_id, session_id=None)
-            await self._emit(conv_id, {"type": "compacted", "text": summary})
+            await self._summarize(conv_id, events)
         except asyncio.CancelledError:
             await self._emit(conv_id, {"type": "stopped"})
         except Exception as exc:
@@ -492,6 +513,11 @@ class ChatManager:
             conv = self.store.conversation(conv_id)
             history = self.store.events(conversation_id=conv_id)
             fork = rewind.fork if rewind else None
+            if not rewind and self._needs_compaction(conv, history):
+                await self.bus.publish({"type": "chat_status", "conversation_id": conv_id, "busy": True})
+                if await self._summarize(conv_id, history, auto=True):
+                    conv = self.store.conversation(conv_id)
+                    history = self.store.events(conversation_id=conv_id)
             if rewind:
                 await self.bus.publish(
                     {"type": "conversation_rewound", "conversation_id": conv_id, "index": rewind.index}

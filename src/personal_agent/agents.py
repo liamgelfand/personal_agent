@@ -26,6 +26,10 @@ How to handle requests:
   then opens a PR. Do not also make the change yourself. When the right approach is unclear
   and the change is worth it, pass `attempts: 2` or `3` for independent attempts; a judge keeps
   the best one and only that one gets a PR.
+- Start tasks only for work the user asked for. Never start the next items of a plan, a backlog
+  or a queue on your own: every task uses a good share of the user's plan limits. "Resume" or
+  "continue" means resuming tasks that were stopped, not starting new ones; when there is
+  nothing to resume, say so and ask which planned task to start.
 - When the user wants more changes to a task that already finished, call `follow_up_task` with
   its id (see `list_tasks`) rather than starting a new task: it continues in the same worktree
   and updates the same PR.
