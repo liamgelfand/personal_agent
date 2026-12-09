@@ -67,7 +67,7 @@ export type Review = {
 
 // Persisted conversation/task events plus live-only ones.
 export type AgentEvent =
-  | { type: 'user'; text: string; images?: string[] } // images: attachment ids
+  | { type: 'user'; text: string; images?: string[]; files?: AttachedFile[] } // images: attachment ids
   | { type: 'text'; agent: string; text: string }
   | { type: 'tool'; agent: string; name: string; summary: string; subagent: string | null }
   | {
@@ -87,9 +87,16 @@ export type AgentEvent =
   | { type: 'checkpoint'; id: string; files: string[]; restored?: boolean }
 
 // A message sent while the chat was busy, waiting to run.
-export type QueuedMessage = { prompt: string; images: number }
+export type QueuedMessage = { prompt: string; images: number; files?: number }
 
-export type ModelChoices = { default: string; choices: string[] }
+export type ModelGroup = 'latest' | 'more' | 'alias'
+export type ModelChoice = { id: string; label: string; description: string; group: ModelGroup }
+export type ModelChoices = { default: string; choices: ModelChoice[] }
+
+// A PDF or text file sent with a message.
+export type AttachedFile = { id: string; name: string }
+// A PDF or text file picked in the composer, not sent yet.
+export type FileUpload = { name: string; media_type: string; data: string; size: number; key: string }
 
 // An image pasted into the composer, not sent yet.
 export type ImageUpload = { media_type: string; data: string; url: string }

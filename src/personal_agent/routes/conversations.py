@@ -32,18 +32,52 @@ class ConversationPatch(BaseModel):
     model: str | None = None  # one of model_choices(); "" goes back to the configured default
 
 
-# Model aliases always on offer; config.yaml's per-role models are added to them.
-MODEL_ALIASES = ("opus", "sonnet", "haiku")
+# The models a chat can run on, as the Claude apps list them: the current generation first, then
+# earlier ones under "More models". Whether a model works also depends on what your plan can use.
+MODEL_CATALOG = (
+    ("claude-fable-5-2", "Fable 5.2", "Most capable, for the hardest, longest work", "latest"),
+    ("claude-opus-5-5", "Opus 5.5", "Powerful model for complex tasks", "latest"),
+    ("claude-sonnet-5-5", "Sonnet 5.5", "Smart, efficient model for everyday use", "latest"),
+    ("claude-haiku-5-5", "Haiku 5.5", "Fastest model for quick answers", "latest"),
+    ("claude-fable-5-1", "Fable 5.1", "Previous Fable", "more"),
+    ("claude-fable-5", "Fable 5", "First Fable model", "more"),
+    ("claude-opus-5", "Opus 5", "Previous Opus", "more"),
+    ("claude-opus-4-8", "Opus 4.8", "Earlier Opus", "more"),
+    ("claude-opus-4-7", "Opus 4.7", "Earlier Opus", "more"),
+    ("claude-opus-4-6", "Opus 4.6", "Earlier Opus", "more"),
+    ("claude-sonnet-5", "Sonnet 5", "Previous Sonnet", "more"),
+    ("claude-sonnet-4-6", "Sonnet 4.6", "Earlier Sonnet", "more"),
+    ("claude-haiku-4-5", "Haiku 4.5", "Previous Haiku", "more"),
+)
+# Aliases follow the newest model of a family. Not listed, but chats and config.yaml may use them.
+MODEL_ALIASES = (
+    ("opus", "Opus (latest)", "The newest Opus", "alias"),
+    ("sonnet", "Sonnet (latest)", "The newest Sonnet", "alias"),
+    ("haiku", "Haiku (latest)", "The newest Haiku", "alias"),
+)
+
+
+def model_catalog() -> list[dict[str, str]]:
+    known = [
+        {"id": i, "label": label, "description": d, "group": g}
+        for i, label, d, g in MODEL_CATALOG + MODEL_ALIASES
+    ]
+    ids = {m["id"] for m in known}
+    # Models config.yaml names that aren't in the catalog (a full ID with a date, say) stay pickable.
+    extra = [
+        {"id": m, "label": m, "description": "From config.yaml", "group": "more"}
+        for m in dict.fromkeys(services.config.models.model_dump().values()) if m not in ids
+    ]
+    return known + extra
 
 
 def model_choices() -> list[str]:
-    configured = services.config.models.model_dump().values()
-    return list(dict.fromkeys([*MODEL_ALIASES, *configured]))
+    return [m["id"] for m in model_catalog()]
 
 
 @router.get("/api/models")
 def list_models() -> dict:
-    return {"default": services.config.models.orchestrator, "choices": model_choices()}
+    return {"default": services.config.models.orchestrator, "choices": model_catalog()}
 
 
 @router.get("/api/conversations")
@@ -94,8 +128,8 @@ async def delete_conversation(conv_id: str) -> dict:
     # A stopped turn still writes its "stopped" event and checkpoint; let it, then delete everything.
     await services.chats.stop_and_wait(conv_id)
     services.checkpoints.forget(conv_id)
-    images = [i for e in services.store.events(conversation_id=conv_id) for i in e.get("images") or []]
-    attachments.delete(images)
+    attachments.delete([i for e in services.store.events(conversation_id=conv_id)
+                        if e["type"] == "user" for i in attachments.ids_of(e)])
     services.store.delete_conversation(conv_id)
     await services.bus.publish({"type": "conversation_deleted", "id": conv_id})
     return {"ok": True}
@@ -120,7 +154,9 @@ def get_attachment(attachment_id: str) -> FileResponse:
         not_found("attachment")
     if not path.is_file():
         not_found("attachment")
-    return FileResponse(path, media_type=attachments.MEDIA_TYPES[path.suffix[1:]])
+    # Text files are served as plain text, so a file someone attached can never run as a page here.
+    return FileResponse(path, media_type=attachments.MEDIA_TYPES[path.suffix[1:]],
+                        headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/api/conversations/{conv_id}/edit")

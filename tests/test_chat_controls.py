@@ -172,7 +172,21 @@ def test_only_known_models_can_be_picked(monkeypatch, tmp_path):
     assert patch("")["model"] is None  # back to the configured default
     with pytest.raises(HTTPException):
         patch("gpt-4")
-    assert conversations.list_models() == {"default": "sonnet", "choices": ["opus", "sonnet", "haiku"]}
+    assert patch("claude-opus-5-5")["model"] == "claude-opus-5-5"
+    listed = conversations.list_models()
+    assert listed["default"] == "sonnet"
+    latest = [m["label"] for m in listed["choices"] if m["group"] == "latest"]
+    assert latest == ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"]
+    assert {"opus", "sonnet", "haiku"} <= {m["id"] for m in listed["choices"]}
+
+
+def test_configured_models_outside_the_catalog_can_be_picked(monkeypatch):
+    from personal_agent import services
+    from personal_agent.config import Models
+    from personal_agent.routes import conversations
+
+    monkeypatch.setattr(services, "config", Config(models=Models(reviewer="claude-opus-4-5-20251101")))
+    assert "claude-opus-4-5-20251101" in conversations.model_choices()
 
 
 # image attachments
@@ -203,6 +217,42 @@ def test_attachments_are_validated_before_anything_is_stored(tmp_path, monkeypat
     assert not (tmp_path / "a").exists()  # a bad image in the batch stores none of them
 
 
+def file_upload(name: str, data: bytes, media_type: str = "text/plain") -> dict:
+    return {"name": name, "media_type": media_type, "data": base64.b64encode(data).decode()}
+
+
+async def test_files_go_to_the_agent_as_documents(chat):
+    c = chat
+    files = attachments.save_files([
+        file_upload("notes.md", b"# hi\nthere"),
+        file_upload("spec.pdf", b"%PDF-1.4 fake", "application/pdf"),
+    ])
+    assert [f["name"] for f in files] == ["notes.md", "spec.pdf"]
+    await c.manager.submit(c.conv, "Summarize these", files=files)
+    await c.settle()
+    text, pdf = c.calls[0]["images"]
+    assert text == {"type": "document", "title": "notes.md",
+                    "source": {"type": "text", "media_type": "text/plain", "data": "# hi\nthere"}}
+    assert pdf["source"]["media_type"] == "application/pdf" and pdf["title"] == "spec.pdf"
+    assert c.store.events(conversation_id=c.conv)[0]["files"] == files
+
+
+def test_files_are_validated_before_anything_is_stored(tmp_path, monkeypatch):
+    monkeypatch.setattr(attachments, "ATTACHMENTS_DIR", tmp_path / "a")
+    bad = [
+        ([file_upload("x.bin", b"\x00\x01binary")], "not a text file"),
+        ([file_upload("x.pdf", b"hello", "application/pdf")], "not a real PDF"),
+        ([file_upload("a.txt", b"ok")] * 11, "at most 10"),
+        ([file_upload("a.txt", b"ok"), {"name": "b", "data": "not base64!"}], "base64"),
+    ]
+    for files, error in bad:
+        with pytest.raises(attachments.AttachmentError, match=error):
+            attachments.save_files(files)
+    assert not (tmp_path / "a").exists()
+    [saved] = attachments.save_files([file_upload("../../etc/passwd", b"x")])
+    assert saved["name"] == "passwd" and attachments.path(saved["id"]).parent == tmp_path / "a"
+
+
 def test_attachment_ids_cannot_name_other_files():
     for name in ("../agent.db", "x.png", "a" * 32 + ".exe", "A" * 32 + ".png"):
         with pytest.raises(attachments.AttachmentError):
@@ -213,10 +263,12 @@ def test_prune_keeps_only_images_messages_refer_to(tmp_path, monkeypatch):
     monkeypatch.setattr(attachments, "ATTACHMENTS_DIR", tmp_path / "a")
     store = Store(tmp_path / "t.db")
     kept, dropped = attachments.save([png_upload(), png_upload()])
+    kept_file, dropped_file = attachments.save_files([file_upload("a.txt", b"a"), file_upload("b.txt", b"b")])
     conv = store.create_conversation(None)["id"]
-    store.add_event({"type": "user", "text": "look", "images": [kept]}, conversation_id=conv)
+    store.add_event({"type": "user", "text": "look", "images": [kept], "files": [kept_file]}, conversation_id=conv)
     attachments.prune(store)
     assert attachments.path(kept).is_file() and not attachments.path(dropped).exists()
+    assert attachments.path(kept_file["id"]).is_file() and not attachments.path(dropped_file["id"]).exists()
 
 
 # context size

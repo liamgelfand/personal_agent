@@ -369,7 +369,18 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
 .title-input { flex: 1; height: 26px; }
 .context-bar { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text-2); flex-shrink: 0; }
 .context-bar select { height: 26px; font-size: 12px; padding: 0 6px; min-width: 0; flex: 1; max-width: 260px; }
-.context-bar select.model-select { flex: 0 1 auto; max-width: 160px; }
+/* The model menu: current models with a description each, earlier ones under "More models". */
+.model-picker { position: relative; min-width: 0; }
+.model-trigger { display: inline-flex; align-items: center; gap: 4px; max-width: 170px; padding: 3px 6px; border-radius: 6px; font-size: 12px; color: var(--text-2); }
+.model-trigger:hover, .model-trigger[aria-expanded="true"] { background: var(--surface-3); color: var(--text); }
+.model-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 40; width: 270px; max-height: min(460px, 70vh); overflow-y: auto; padding: 4px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28); }
+.model-item, .model-more { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px; border-radius: 7px; text-align: left; color: var(--text); }
+.model-item:hover, .model-more:hover { background: var(--surface-3); }
+.model-item-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.model-name { font-size: 13px; }
+.model-desc { font-size: 11px; color: var(--text-3); }
+.model-more { justify-content: space-between; font-size: 12px; color: var(--text-2); margin-top: 2px; border-top: 1px solid var(--border); border-radius: 0 0 7px 7px; }
+.rot90 { transform: rotate(90deg); }
 .context-meter { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; }
 /* Messages queued behind the running turn, just above the composer. */
 .queued { display: flex; flex-direction: column; gap: 2px; padding: 6px 14px 0; flex-shrink: 0; }
@@ -380,6 +391,13 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
 .attachments.pending { padding: 4px 12px 0; margin: 0; }
 .thumb { display: block; width: 64px; height: 64px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); }
 .thumb-wrap { position: relative; }
+/* A PDF or text file on a message or waiting in the composer. */
+.file-chip { display: flex; align-items: center; gap: 8px; height: 64px; max-width: 220px; padding: 0 12px 0 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--text-2); text-decoration: none; }
+a.file-chip:hover { border-color: var(--border-strong); }
+.file-chip-text { display: flex; flex-direction: column; min-width: 0; font-size: 12px; line-height: 1.35; }
+.file-chip-text .ellipsis { color: var(--text); }
+.composer.dropping { outline: 2px dashed var(--border-strong); outline-offset: 2px; }
+.attach-btn { flex-shrink: 0; }
 .thumb-remove { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); display: grid; place-items: center; padding: 0; cursor: pointer; }
 .compacted { font-size: 12px; color: var(--text-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
 .compacted summary { cursor: pointer; font-weight: 500; }
@@ -459,7 +477,7 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
 .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .composer textarea { border: 0; background: transparent; resize: none; padding: 10px 12px 4px; min-height: 64px; max-height: 240px; line-height: 1.5; }
 .composer textarea:focus { box-shadow: none; }
-.composer-foot { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; }
+.composer-foot { display: flex; align-items: center; gap: 8px; padding: 6px 6px 6px 6px; }
 .send-btn { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--radius); background: var(--primary-bg); color: var(--primary-text); }
 .send-btn:disabled { background: var(--surface-3); color: var(--text-3); opacity: 1; }
 .send-btn.stop { background: var(--surface-3); color: var(--text); border: 1px solid var(--border-strong); }
