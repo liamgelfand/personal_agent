@@ -161,7 +161,12 @@ async def run_agent(
                     await bus.publish({"type": "rate_limit", "windows": windows})
             elif isinstance(message, ResultMessage):
                 result = message
-                cost = run_cost(message.total_cost_usd, store.session_cost(options.resume) if options.resume else None)
+                before = None
+                if options.resume:
+                    before = store.session_cost(options.resume)
+                    if before is None:
+                        before = store.legacy_session_cost(kind, ref)
+                cost = run_cost(message.total_cost_usd, before)
                 tokens = run_tokens(message.usage)
                 model = (last_main.model if last_main else None) or next(iter(message.model_usage or {}), None)
                 yield {

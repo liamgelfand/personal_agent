@@ -124,13 +124,31 @@ async def test_compaction_replaces_the_session_with_a_summary(chat):
     assert "Write a parser" in c.calls[-1]["prompt"]  # the summary is written from the chat
     assert c.store.conversation(c.conv)["session_id"] is None
     assert c.store.events(conversation_id=c.conv)[-1] == {
-        "type": "compacted", "text": "- Goal: ship the parser\n- Done: tokenizer"}
+        "type": "compacted", "text": "- Goal: ship the parser\n- Done: tokenizer", "auto": False}
 
     await c.manager.submit(c.conv, "Now add tests")
     await c.settle()
     prompt = c.calls[-1]["prompt"]
     assert prompt.startswith("Summary of this conversation so far:\n\n- Goal: ship the parser")
     assert "Earlier in this conversation" not in prompt and prompt.endswith("New message:\nNow add tests")
+
+
+async def test_a_chat_compacts_itself_once_its_context_is_large(chat):
+    c = chat
+    c.manager.config.compact_chats_above = 30_000  # each fake turn ends at 40k tokens of context
+    await c.manager.submit(c.conv, "Write a parser")
+    await c.settle()
+    await c.manager.submit(c.conv, "Now add tests")
+    await c.settle()
+    assert [call["kind"] for call in c.calls] == ["chat", "compact", "chat"]
+    kinds = [e["type"] for e in c.store.events(conversation_id=c.conv)]
+    assert kinds.index("compacted") < len(kinds) - 1 - kinds[::-1].index("user")  # summary before the new message
+    assert c.calls[-1]["prompt"].startswith("Summary of this conversation so far:")
+    # Right after a compaction the context is small again: the next turn goes on in its new session.
+    c.manager.config.compact_chats_above = 50_000
+    await c.manager.submit(c.conv, "And docs")
+    await c.settle()
+    assert [call["kind"] for call in c.calls][-1] == "chat" and len(c.calls) == 4
 
 
 async def test_compaction_needs_an_idle_chat_with_something_in_it(chat):

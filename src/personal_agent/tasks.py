@@ -31,6 +31,8 @@ from .workspace import get_workspace
 
 IMPLEMENTER_TOOLS = ["Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "Bash", "TodoWrite"]
 ACTIVE = {"queued", "implementing", "reviewing", "fixing"}
+UNLIMITED_SLOTS = 1_000  # max_parallel_tasks 0: no limit in practice
+LIMIT_POLL_S = 60  # how often a task held for the 5-hour limit checks again
 PHASES = {"implementing", "reviewing", "fixing"}
 SETTLED = {"ready", "failed", "stopped"}  # finished, with the worktree kept for the user
 MAX_ATTEMPTS = 3  # best-of-N: independent attempts at one task
@@ -101,7 +103,7 @@ class TaskManager:
         self.config, self.store, self.bus = config, store, bus
         self.running: dict[str, asyncio.Task] = {}
         # At most max_parallel_tasks pipelines work at once; the others wait as "queued".
-        self.slots = asyncio.Semaphore(config.max_parallel_tasks)
+        self.slots = asyncio.Semaphore(config.max_parallel_tasks or UNLIMITED_SLOTS)
         self.discarding: set[str] = set()
         self.stopping: set[str] = set()
         # One finish step per task at a time, e.g. the pipeline's and an "Open PR" click.
@@ -503,6 +505,33 @@ class TaskManager:
             text = f"Waiting for a free slot ({limit} task{'s' if limit > 1 else ''} already running)"
             await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": text})
         await self.slots.acquire()
+        try:
+            await self._wait_for_limit(task_id)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def _limit_pause(self) -> tuple[float, float] | None:
+        """(utilization, resets_at) while the 5-hour limit is too full to start a task, else None."""
+        window = self.bus.rate_limits.get("five_hour") if isinstance(self.bus.rate_limits, dict) else None
+        if not isinstance(window, dict) or window.get("utilization") is None:
+            return None
+        used, resets_at = float(window["utilization"]), float(window.get("resetsAt") or 0)
+        if used < self.config.pause_tasks_at or (resets_at and time.time() >= resets_at):
+            return None
+        return used, resets_at
+
+    async def _wait_for_limit(self, task_id: str) -> None:
+        """Hold a new task while the 5-hour limit is nearly used, so it doesn't start only to stop at
+        the limit midway (and pay again to pick its work back up)."""
+        if not (pause := self._limit_pause()):
+            return
+        used, resets_at = pause
+        when = time.strftime("%H:%M", time.localtime(resets_at)) if resets_at else "it resets"
+        text = f"Waiting for the 5-hour limit: {round(used * 100)}% used, starts after {when}"
+        await self._emit(task_id, {"type": "text", "agent": "pipeline", "text": text})
+        while self._limit_pause():
+            await asyncio.sleep(LIMIT_POLL_S)
 
     async def _bootstrap(self, ws) -> None:
         """Prepare a new worktree: link node_modules from the main checkout, run the repo's setup.

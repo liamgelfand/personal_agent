@@ -31,7 +31,14 @@ max_turns: 60
 # opened automatically (Open PR makes a draft that lists them).
 max_review_rounds: 2
 # Tasks that work at the same time; more wait in a queue. Each one runs Claude sessions on your plan.
+# 0: no limit. More at once doesn't use more in total, but fills the 5-hour limit faster.
 max_parallel_tasks: 2
+# New tasks wait in the queue while the 5-hour limit is at least this full, and start after it
+# resets (running tasks carry on). 1 turns it off.
+pause_tasks_at: 0.85
+# Compact a chat before its next turn once its context passes this many tokens (0: never). Every
+# model call reads the whole context again, so a long chat costs more on every turn.
+compact_chats_above: 100000
 # Check task PRs on GitHub this often: a merged PR retires its task, and CI results and review
 # comments show up on the task, ready to hand back to it. 0 turns it off. Needs gh.
 pr_sync_minutes: 5

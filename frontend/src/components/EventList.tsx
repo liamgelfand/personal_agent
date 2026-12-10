@@ -249,7 +249,11 @@ export function EventView({ event, edit }: { event: AgentEvent; edit?: { convId:
     case 'compacted':
       return (
         <details className="compacted">
-          <summary>Conversation compacted: the agent continues from this summary</summary>
+          <summary>
+            {event.auto
+              ? 'Compacted automatically: the context had grown large, so the agent continues from this summary'
+              : 'Conversation compacted: the agent continues from this summary'}
+          </summary>
           <div className="msg-text">
             <Markdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{event.text}</Markdown>
           </div>

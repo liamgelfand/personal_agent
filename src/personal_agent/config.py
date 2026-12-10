@@ -130,7 +130,14 @@ class Config(BaseModel):
     # Review rounds per task. Another fix/review round only runs while blocking or should_fix findings remain.
     max_review_rounds: int = Field(2, ge=1)
     # Task pipelines working at once; more wait as "queued" (each runs Claude sessions on your plan).
-    max_parallel_tasks: int = Field(2, ge=1)
+    # 0: no limit.
+    max_parallel_tasks: int = Field(2, ge=0)
+    # New tasks wait in the queue while the plan's 5-hour limit is at least this full (0-1), and
+    # start once it resets; tasks already running carry on. 1 turns it off.
+    pause_tasks_at: float = Field(0.85, gt=0, le=1)
+    # Compact a chat before its next turn once its context is past this many tokens: every model
+    # call of a turn reads the whole context again, so long chats cost more on every turn. 0: never.
+    compact_chats_above: int = Field(100_000, ge=0)
     # How often to check task PRs on GitHub (merged? CI? reviews?). 0 turns it off.
     pr_sync_minutes: float = Field(5, ge=0)
     # Update this checkout to the newest main by itself (when it is on main, clean, and idle). See updater.py.
