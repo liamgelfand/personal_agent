@@ -99,9 +99,12 @@ http://127.0.0.1:5173.
 - **Long chats compact themselves**: once a chat's context passes `compact_chats_above` tokens
   (default 100,000), the next message first replaces the session with a summary. Every model call
   reads the whole context again, so a long chat otherwise costs more on every turn.
+- **Live task cards**: a running task's card shows its phase, the step it is on and the steps
+  before it (file reads, edits, commands, its notes, the reviewer's checks), live; expand it for
+  every step.
 - **Usage**: each task shows the tokens it used, its API-equivalent cost and its estimated share
-  of a 5-hour limit (token kinds, turns, agent time and models on hover), and each run's log line
-  says the same. The plan meter in the top bar opens a breakdown for the last 5 hours, day or
+  of a 5-hour limit (token kinds, turns, agent time and models on hover), counting up live while
+  it runs, and each run's log line says the same. The plan meter in the top bar opens a breakdown for the last 5 hours, day or
   week: the plan limits over time, the token mix (cache writes cost about 20 times a read),
   what used the most, usage by kind and by model, and notes on what drove it. The limit share is
   estimated from how far the limit has risen per dollar of usage; Claude used elsewhere on the

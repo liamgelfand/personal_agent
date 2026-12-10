@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { UsageGroup, UsageReport, UsageTotals } from './types'
-import { formatCost, formatDuration, formatShare, formatTokens, totalTokens, usageInsights } from './usage'
+import { formatCost, formatDuration, formatShare, formatTokens, taskOfRun, totalTokens, usageInsights, withLive } from './usage'
 
 const totals = (over: Partial<UsageTotals> = {}): UsageTotals => ({
   runs: 1, cost_usd: 10, turns: 1, seconds: 1, errors: 0, first_at: 0, last_at: 0,
@@ -44,5 +44,25 @@ describe('usage insights', () => {
     expect(usageInsights(report(totals({ runs: 0 }), [], []), '5h')).toEqual([])
     const calm = totals({ cache_write_tokens: 10, cache_read_tokens: 990 })
     expect(usageInsights(report(calm, [group('chat', 'chat')], [group('claude-sonnet-5-5', 'chat')]), '5h')).toEqual([])
+  })
+})
+
+describe('live task usage', () => {
+  const tokens = { input_tokens: 10, cache_write_tokens: 0, cache_read_tokens: 1000, output_tokens: 90 }
+  const live = { run_id: 1, kind: 'task', ref: 't1', model: 'm', tokens, calls: 3, cost_usd: 0.5, limit_share: 0.04 }
+
+  it('maps a run to its task: the task itself, or a review of its worktree', () => {
+    expect(taskOfRun('task', 't1')).toBe('t1')
+    expect(taskOfRun('review', 'repo@t1')).toBe('t1')
+    expect(taskOfRun('review', 'repo')).toBeNull()
+    expect(taskOfRun('chat', 'c1')).toBeNull()
+  })
+
+  it('adds the running estimate to what the task used before', () => {
+    const before = { ...tokens, runs: 1, cost_usd: 2, turns: 5, seconds: 60, errors: 0, first_at: 0, last_at: 0,
+      reviews: 0, models: 'm', limit_share: 0.16 }
+    expect(withLive(before, live)).toEqual({ tokens: 2200, cost: 2.5, share: 0.2 })
+    expect(withLive(undefined, live)).toEqual({ tokens: 1100, cost: 0.5, share: 0.04 })
+    expect(withLive(before, { ...live, cost_usd: null, limit_share: null })).toEqual({ tokens: 2200, cost: 2, share: 0.16 })
   })
 })

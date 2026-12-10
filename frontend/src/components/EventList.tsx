@@ -1,8 +1,4 @@
-import {
-  ArrowUpRight, Check, ChevronDown, ChevronRight, CircleAlert, CircleDot, FilePen, FileText, Globe, ListTodo, Pencil,
-  Play, Search, Square, Terminal, TriangleAlert, Undo2, Workflow,
-} from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, CircleAlert, FileText, Pencil, Play, Square, TriangleAlert, Undo2 } from 'lucide-react'
 import { useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -14,41 +10,10 @@ import { FindingRow } from './ChangesPanel'
 import { markdownComponents } from '../markdown'
 import { ExternalLink } from './ExternalLink'
 import { formatDuration, formatTokens, tokenBreakdown, totalTokens } from '../usage'
-
-type ToolEvent = Extract<AgentEvent, { type: 'tool' }>
-
-const TOOLS: Record<string, { verb: string; icon: LucideIcon }> = {
-  Read: { verb: 'Read', icon: FileText },
-  Edit: { verb: 'Edited', icon: FilePen },
-  MultiEdit: { verb: 'Edited', icon: FilePen },
-  Write: { verb: 'Wrote', icon: FilePen },
-  NotebookEdit: { verb: 'Edited', icon: FilePen },
-  Bash: { verb: 'Ran', icon: Terminal },
-  Grep: { verb: 'Searched', icon: Search },
-  Glob: { verb: 'Listed', icon: Search },
-  WebSearch: { verb: 'Searched the web', icon: Globe },
-  WebFetch: { verb: 'Fetched', icon: Globe },
-  TodoWrite: { verb: 'Updated plan', icon: ListTodo },
-  Agent: { verb: 'Delegated', icon: Workflow },
-  Task: { verb: 'Delegated', icon: Workflow },
-  StructuredOutput: { verb: 'Reported findings', icon: Check },
-  mcp__workspace__start_task: { verb: 'Started task', icon: Play },
-  mcp__workspace__list_tasks: { verb: 'Listed tasks', icon: ListTodo },
-}
-
-const PATH_TOOLS = new Set(['Read', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit'])
-
-// Absolute paths are long and repetitive; the last few segments identify the file.
-function shortPath(p: string) {
-  const parts = p.split(/[\\/]/).filter(Boolean)
-  return parts.length > 3 ? parts.slice(-3).join('/') : parts.join('/')
-}
+import { shortPath, toolStep, type ToolEvent } from '../steps'
 
 function ToolRow({ event }: { event: ToolEvent }) {
-  const known = TOOLS[event.name]
-  const Icon = known?.icon ?? CircleDot
-  const verb = event.subagent ? `Delegated to ${event.subagent}` : (known?.verb ?? event.name.replace(/^mcp__\w+?__/, ''))
-  const target = event.subagent ? event.summary : PATH_TOOLS.has(event.name) ? shortPath(event.summary) : event.summary
+  const { Icon, verb, target } = toolStep(event)
   return (
     <div className={`tool-row ${event.agent !== 'main' ? 'sub' : ''}`} title={event.summary}>
       <Icon size={13} />
