@@ -225,6 +225,12 @@ def _split_first_tracked_costs(db: sqlite3.Connection) -> None:
             db.execute("UPDATE runs SET cost_usd = ? WHERE id = ?", (cost - before, run["id"]))
 
 
+RUN_END_SLACK_S = 120
+# Token kinds weighted by their price relative to plain input tokens: cache writes (1-hour) cost 2x,
+# cache reads 0.1x, output 5x. The same for every current model, so one rate per model scales it.
+WEIGHTED_TOKENS = "input_tokens + 2 * cache_write_tokens + 0.1 * cache_read_tokens + 5 * output_tokens"
+
+
 # Data migrations, applied once each in order; PRAGMA user_version counts how many have run.
 MIGRATIONS = (_unlink_conversations, _index_event_text, _split_session_costs, _split_first_tracked_costs)
 
@@ -559,25 +565,51 @@ class Store:
     def limit_per_dollar(self, since: float) -> float | None:
         """How much of the 5-hour limit a dollar of API-equivalent usage has used up lately.
 
-        Between two readings in the same window, the limit rose by some amount while runs that
-        ended in between cost some dollars; the ratio over all such pairs. Use of the same plan
-        elsewhere (Claude Code in a terminal, claude.ai) also raises the limit, so this errs high.
+        For each 5-hour window: how far the limit rose from its first reading to its last, against
+        what the runs that ended in that stretch cost. Readings come with every model call, so
+        comparing neighbouring readings would miss most of the rise. Use of the same plan elsewhere
+        (Claude Code in a terminal, claude.ai) also raises the limit, so this errs high.
         """
-        readings = self.db.execute(
-            "SELECT ts, utilization, resets_at FROM limit_readings WHERE window = 'five_hour' AND ts >= ? ORDER BY ts",
-            (since,),
-        ).fetchall()
         rise = cost = 0.0
-        for a, b in zip(readings, readings[1:], strict=False):
-            if a["resets_at"] != b["resets_at"] or b["utilization"] < a["utilization"]:
-                continue
-            spent = self.db.execute(
-                "SELECT COALESCE(SUM(cost_usd), 0) FROM runs WHERE ended_at > ? AND ended_at <= ?", (a["ts"], b["ts"])
+        for window in self.db.execute(
+            "SELECT resets_at, MIN(ts) AS first_ts, MAX(ts) AS last_ts FROM limit_readings "
+            "WHERE window = 'five_hour' AND ts >= ? GROUP BY resets_at HAVING COUNT(*) > 1",
+            (since,),
+        ).fetchall():
+            first, last = (
+                self.db.execute(
+                    "SELECT utilization FROM limit_readings WHERE window = 'five_hour' AND resets_at IS ? AND ts = ? "
+                    "ORDER BY rowid LIMIT 1",
+                    (window["resets_at"], ts),
+                ).fetchone()[0]
+                for ts in (window["first_ts"], window["last_ts"])
+            )
+            # A run's last reading comes as its last model call starts answering, a little before the
+            # run ends; but a run that ends after the next window's first reading belongs to that one.
+            end = window["last_ts"] + RUN_END_SLACK_S
+            following = self.db.execute(
+                "SELECT MIN(ts) FROM limit_readings WHERE window = 'five_hour' AND ts > ?", (window["last_ts"],)
             ).fetchone()[0]
-            if spent > 0:
-                rise += b["utilization"] - a["utilization"]
+            spent = self.db.execute(
+                "SELECT COALESCE(SUM(cost_usd), 0) FROM runs WHERE ended_at > ? AND ended_at <= ?",
+                (window["first_ts"], min(end, following) if following else end),
+            ).fetchone()[0]
+            if spent > 0 and last > first:
+                rise += last - first
                 cost += spent
         return rise / cost if cost >= 1 and rise > 0 else None
+
+    def unit_costs(self) -> dict[str, float]:
+        """Dollars per weighted token for each model, from the runs it finished: a live estimate of a
+        run's cost while it goes, before its result reports the real one. See WEIGHTED_TOKENS."""
+        return {
+            r["model"]: r["cost"] / r["weighted"]
+            for r in self.db.execute(
+                f"SELECT model, SUM(cost_usd) AS cost, SUM({WEIGHTED_TOKENS}) AS weighted FROM runs "
+                "WHERE model IS NOT NULL AND cost_usd > 0 AND output_tokens IS NOT NULL GROUP BY model"
+            )
+            if r["weighted"]
+        }
 
     def usage_groups(self, since: float, by: str) -> list[dict[str, Any]]:
         """Usage totals since a time, grouped by "kind", "model", or "ref" (a chat, task or review)."""

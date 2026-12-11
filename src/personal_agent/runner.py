@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -83,6 +84,13 @@ def run_cost(session_total: float | None, before: float | None) -> float | None:
     return session_total - before
 
 
+TOKEN_KINDS = ("input_tokens", "cache_write_tokens", "cache_read_tokens", "output_tokens")
+# Price of each token kind relative to plain input (store.WEIGHTED_TOKENS, in SQL).
+TOKEN_WEIGHTS = {"input_tokens": 1, "cache_write_tokens": 2, "cache_read_tokens": 0.1, "output_tokens": 5}
+PROGRESS_INTERVAL_S = 1.5  # live usage updates per run, at most one per this
+LIMIT_ESTIMATE_DAYS = 7  # how far back the limit-per-dollar estimate looks
+
+
 def run_tokens(usage: dict[str, Any] | None) -> dict[str, int] | None:
     """The tokens a run used, summed over its API calls, by kind (cache writes and reads apart)."""
     if not usage:
@@ -93,6 +101,47 @@ def run_tokens(usage: dict[str, Any] | None) -> dict[str, int] | None:
         "cache_read_tokens": usage.get("cache_read_input_tokens") or 0,
         "output_tokens": usage.get("output_tokens") or 0,
     }
+
+
+class LiveUsage:
+    """A run's usage while it goes, from each model call's usage: an estimate until the result.
+
+    One API response can arrive as several messages (one per content block) with the same ID;
+    the last one counts. Cost comes from each model's recent dollars per weighted token.
+    """
+
+    def __init__(self, unit_costs: dict[str, float], per_dollar: float | None):
+        self.unit_costs, self.per_dollar = unit_costs, per_dollar
+        self.calls: dict[str, tuple[str, dict[str, int]]] = {}
+        self.published = 0.0
+
+    def add(self, message_id: str, model: str, usage: dict[str, Any]) -> None:
+        if tokens := run_tokens(usage):
+            self.calls[message_id] = (model, tokens)
+
+    def snapshot(self) -> dict[str, Any]:
+        tokens = dict.fromkeys(TOKEN_KINDS, 0)
+        cost: float | None = 0.0
+        for model, counts in self.calls.values():
+            for kind in TOKEN_KINDS:
+                tokens[kind] += counts[kind]
+            rate = self.unit_costs.get(model)  # none yet for a model never used before: tokens only
+            weighted = sum(counts[k] * w for k, w in TOKEN_WEIGHTS.items())
+            cost = cost + rate * weighted if cost is not None and rate else None
+        return {
+            "tokens": tokens,
+            "calls": len(self.calls),
+            "cost_usd": cost,
+            "limit_share": cost * self.per_dollar if cost is not None and self.per_dollar else None,
+        }
+
+    def due(self) -> bool:
+        """At most one progress update per PROGRESS_INTERVAL_S."""
+        now = time.monotonic()
+        if now - self.published < PROGRESS_INTERVAL_S:
+            return False
+        self.published = now
+        return True
 
 
 def summarize_tool(name: str, args: dict[str, Any]) -> str:
@@ -112,6 +161,7 @@ async def run_agent(
     (Messages API image blocks) go along with the prompt. The result reports how full the context
     window was after the last main-thread reply."""
     run_id = store.start_run(kind, ref)
+    live = LiveUsage(store.unit_costs(), store.limit_per_dollar(time.time() - LIMIT_ESTIMATE_DAYS * 86400))
     result: ResultMessage | None = None
     session_id: str | None = None
     last_main: AssistantMessage | None = None
@@ -140,6 +190,11 @@ async def run_agent(
                 agent = "subagent" if message.parent_tool_use_id else "main"
                 if agent == "main" and message.usage:
                     last_main = message
+                if message.usage and message.message_id:
+                    live.add(message.message_id, message.model, message.usage)
+                    if live.due():
+                        await bus.publish({"type": "run_progress", "run_id": run_id, "kind": kind, "ref": ref,
+                                           "model": message.model, **live.snapshot()})
                 for block in message.content:
                     if isinstance(block, TextBlock) and block.text.strip():
                         yield {"type": "text", "agent": agent, "text": block.text}

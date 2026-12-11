@@ -394,7 +394,7 @@ body.resizing-rows { cursor: row-resize; user-select: none; }
 .thumb { display: block; width: 64px; height: 64px; object-fit: cover; border-radius: 6px; border: 1px solid var(--border); }
 .thumb-wrap { position: relative; }
 /* A PDF or text file on a message or waiting in the composer. */
-.file-chip { display: flex; align-items: center; gap: 8px; height: 64px; max-width: 220px; padding: 0 12px 0 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--text-2); text-decoration: none; }
+.file-chip { display: flex; align-items: center; gap: 8px; height: 64px; max-width: 220px; padding: 0 12px 0 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); color: var(--text-2); text-decoration: none; }
 a.file-chip:hover { border-color: var(--border-strong); }
 .file-chip-text { display: flex; flex-direction: column; min-width: 0; font-size: 12px; line-height: 1.35; }
 .file-chip-text .ellipsis { color: var(--text); }
@@ -580,7 +580,25 @@ a.btn { text-decoration: none; }
 }
 
 /* Usage: a task's line in the tasks panel, and the usage panel from the top bar. */
-.task-usage { display: flex; flex-wrap: wrap; gap: 4px 10px; color: var(--text-2); }
+.task-usage { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--text-2); }
+.task-usage .share { display: inline-flex; align-items: center; gap: 4px; }
+.share-meter { display: inline-block; width: 36px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.share-meter > span { display: block; height: 100%; background: var(--accent); }
+.live-tag { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); font-weight: 600; }
+.live-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.3; } }
+.task-activity { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: var(--radius); background: var(--surface-2); }
+.activity-phase { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+.activity-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.activity-steps.open { max-height: 260px; overflow-y: auto; }
+.activity-step { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--text-2); }
+.activity-step > svg { flex: none; }
+.activity-step .verb { flex: none; }
+.activity-step .target { min-width: 0; font-family: var(--font-mono); font-size: 11px; color: var(--text-3); }
+.activity-step.note { font-style: italic; }
+.activity-step .repeat { flex: none; color: var(--text-3); font-size: 11px; }
+.activity-step.now { color: var(--text); }
+.task-activity .text-btn { align-self: flex-start; }
 .usage-panel { width: min(680px, 100%); max-height: 80vh; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: 0 16px 48px rgba(0, 0, 0, 0.3); }
 .usage-head { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
 .usage-head h2 { font-size: 14px; margin: 0; }

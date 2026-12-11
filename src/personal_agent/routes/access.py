@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 
 from .. import launcher, procs, remote, services
+from ..runner import LIMIT_ESTIMATE_DAYS
 from ..security import from_this_computer
 
 AUTH_STATUS_TIMEOUT_S = 15
@@ -162,7 +163,7 @@ def usage() -> dict:
     ).fetchall()
     return {
         "windows": services.bus.rate_limits,
-        "limit_per_dollar": store.limit_per_dollar(now - 7 * 86400),
+        "limit_per_dollar": store.limit_per_dollar(now - LIMIT_ESTIMATE_DAYS * 86400),
         "periods": periods,
         "history": [dict(r) for r in history],
     }
@@ -172,7 +173,7 @@ def usage() -> dict:
 def task_usage() -> dict:
     """Usage per task (its implementer runs and its reviews), with an estimate of its share of the
     5-hour limit from how much of the limit a dollar of usage has used up lately."""
-    per_dollar = services.store.limit_per_dollar(time.time() - 7 * 86400)
+    per_dollar = services.store.limit_per_dollar(time.time() - LIMIT_ESTIMATE_DAYS * 86400)
     return {
         task_id: {**u, "limit_share": u["cost_usd"] * per_dollar if per_dollar else None}
         for task_id, u in services.store.task_usage().items()

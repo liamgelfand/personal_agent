@@ -1,23 +1,70 @@
 // Token and cost usage of the agent's runs: per task, and the report behind the usage panel.
 // Refreshed when the server says a run finished ('usage_changed'), a burst of those at most once a second.
+// While a task's run goes, its live estimate ('run_progress') counts on top of what it used before.
 import { create } from 'zustand'
 import { api } from './api'
-import type { TaskUsage, TokenCounts, UsageReport } from './types'
+import type { RunProgress, TaskUsage, TokenCounts, UsageReport } from './types'
 
 type UsageState = {
   tasks: Record<string, TaskUsage>
   report: UsageReport | null
+  live: Record<string, RunProgress> // by task ID: the run it has going
   refresh: () => Promise<void>
 }
+
+// Runs that finished: their live estimate goes once the refreshed totals include them, so the
+// numbers don't dip in between.
+const finished = new Set<string>()
 
 export const useUsage = create<UsageState>()((set) => ({
   tasks: {},
   report: null,
+  live: {},
   async refresh() {
+    const done = [...finished]
+    finished.clear()
     const [tasks, report] = await Promise.all([api.taskUsage(), api.usage()])
-    set({ tasks, report })
+    set((s) => {
+      const live = { ...s.live }
+      for (const key of done) delete live[key]
+      return { tasks, report, live }
+    })
   },
 }))
+
+// The task a run belongs to: a task's own runs have its ID as ref, its reviews "repo@task".
+export function taskOfRun(kind: string, ref: string | null | undefined): string | null {
+  if (!ref) return null
+  if (kind === 'task') return ref
+  if (kind === 'review' && ref.includes('@')) return ref.slice(ref.indexOf('@') + 1)
+  return null
+}
+
+export function runProgress(p: RunProgress) {
+  const task = taskOfRun(p.kind, p.ref)
+  if (task) useUsage.setState((s) => ({ live: { ...s.live, [task]: p } }))
+}
+
+export function runFinished(kind: string, ref: string | null | undefined) {
+  const task = taskOfRun(kind, ref)
+  if (task) finished.add(task)
+  refreshUsageSoon()
+}
+
+// A task's usage so far: its finished runs plus the one going now.
+export function withLive(usage: TaskUsage | undefined, live: RunProgress | undefined) {
+  const base = {
+    tokens: usage ? totalTokens(usage) : 0,
+    cost: usage?.cost_usd ?? 0,
+    share: usage?.limit_share ?? null,
+  }
+  if (!live) return base
+  return {
+    tokens: base.tokens + totalTokens(live.tokens),
+    cost: base.cost + (live.cost_usd ?? 0),
+    share: live.limit_share == null ? base.share : (base.share ?? 0) + live.limit_share,
+  }
+}
 
 let pending: ReturnType<typeof setTimeout> | null = null
 export function refreshUsageSoon() {

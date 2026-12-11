@@ -5,7 +5,8 @@ import { openExternal, openUrl, reserveTab } from '../links'
 import { tabId, useApp } from '../store'
 import { ACTIVE_STATUSES, SETTLED_STATUSES, useTaskNotices } from '../tasks'
 import type { ScheduleInfo, Task, TaskStatus } from '../types'
-import { formatCost, formatDuration, formatShare, formatTokens, tokenBreakdown, totalTokens, useUsage } from '../usage'
+import { formatCost, formatDuration, formatShare, formatTokens, tokenBreakdown, totalTokens, useUsage, withLive } from '../usage'
+import { TaskActivity } from './TaskActivity'
 
 export function StatusDot({ status }: { status: TaskStatus }) {
   const tone = ACTIVE_STATUSES.has(status) ? 'live'
@@ -86,25 +87,40 @@ function PullRequestState({ task }: { task: Task }) {
 }
 
 // What a task has used: tokens, API-equivalent cost and its estimated share of the 5-hour limit,
-// with the details (token kinds, turns, agent time, reviews, models) on hover.
+// with the details (token kinds, turns, agent time, reviews, models) on hover. While one of its runs
+// goes, that run's estimate counts in live.
 function TaskUsageLine({ taskId }: { taskId: string }) {
   const usage = useUsage((s) => s.tasks[taskId])
-  if (!usage || !usage.runs) return null
-  const tokens = totalTokens(usage)
+  const live = useUsage((s) => s.live[taskId])
+  if (!live && (!usage || !usage.runs)) return null
+  const { tokens, cost, share } = withLive(usage, live)
   const details = [
-    tokens ? tokenBreakdown(usage) : 'Token counts start with this version; earlier runs have their cost only.',
-    `Turns: ${usage.turns} · agent time: ${formatDuration(usage.seconds)}`,
-    `Runs: ${usage.runs - usage.reviews} implementer, ${usage.reviews} review${usage.reviews === 1 ? '' : 's'}` +
-      (usage.errors ? ` · ${usage.errors} ended in an error` : ''),
-    usage.models ? `Models: ${usage.models.split(',').join(', ')}` : '',
-    usage.limit_share != null ? 'Limit share is an estimate, from how much of the limit a dollar of usage has used up lately.' : '',
+    live ? `Running now (${live.model}): ${live.calls} model calls so far, ${formatTokens(totalTokens(live.tokens))} tokens. ` +
+      'Its numbers are estimates until it ends.\n' + tokenBreakdown(live.tokens) : '',
+    usage && usage.runs ? 'Finished runs:' : '',
+    usage && usage.runs
+      ? totalTokens(usage) ? tokenBreakdown(usage) : 'Token counts start with this version; earlier runs have their cost only.'
+      : '',
+    usage && usage.runs ? `Turns: ${usage.turns} · agent time: ${formatDuration(usage.seconds)}` : '',
+    usage && usage.runs
+      ? `Runs: ${usage.runs - usage.reviews} implementer, ${usage.reviews} review${usage.reviews === 1 ? '' : 's'}` +
+        (usage.errors ? ` · ${usage.errors} ended in an error` : '')
+      : '',
+    usage?.models ? `Models: ${usage.models.split(',').join(', ')}` : '',
+    share != null ? 'Limit share is an estimate, from how much of the limit a dollar of usage has used up lately.' : '',
   ].filter(Boolean).join('\n')
   return (
     <div className="task-usage small" title={details}>
+      {live && <span className="live-tag"><span className="live-dot" />live</span>}
       {tokens > 0 && <span><span className="num">{formatTokens(tokens)}</span> tokens</span>}
-      <span className="num">{formatCost(usage.cost_usd)}</span>
-      {usage.limit_share != null && <span>≈<span className="num">{formatShare(usage.limit_share)}</span> of a 5-hour limit</span>}
-      <span>{usage.turns} turns</span>
+      <span className="num">{formatCost(cost)}</span>
+      {share != null && (
+        <span className="share">
+          <span className="share-meter"><span style={{ width: `${Math.min(100, share * 100)}%` }} /></span>
+          ≈<span className="num">{formatShare(share)}</span> of a 5-hour limit
+        </span>
+      )}
+      {usage && usage.runs > 0 && <span>{usage.turns} turns</span>}
     </div>
   )
 }
@@ -248,6 +264,7 @@ export function TasksPanel({ repo }: { repo: string }) {
             </div>
             <AttemptBadge task={t} />
             {t.error && <div className="error-text small">{t.error}</div>}
+            {active && <TaskActivity task={t} />}
             {t.timing && <div className="faint small" title="Time per phase">{t.timing}</div>}
             <TaskUsageLine taskId={t.id} />
             {t.finish_error && !merged && <div className="warn-text small">{t.finish_error}</div>}

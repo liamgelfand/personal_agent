@@ -156,6 +156,13 @@ export type UsageReport = {
 // A task's usage: its implementer runs and its reviews. limit_share: estimated share (0-1) of the 5-hour limit.
 export type TaskUsage = UsageTotals & { reviews: number; models: string | null; limit_share: number | null }
 
+// A run's usage while it goes ('run_progress'), estimated from its model calls so far; cost and
+// limit_share are null for a model with no finished runs to price it from.
+export type RunProgress = {
+  run_id: number; kind: string; ref: string | null; model: string
+  tokens: TokenCounts; calls: number; cost_usd: number | null; limit_share: number | null
+}
+
 export type Approval = {
   id: string
   tool: string

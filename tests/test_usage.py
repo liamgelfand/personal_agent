@@ -51,19 +51,48 @@ def test_task_usage_adds_the_reviews_of_its_worktree(tmp_path):
     assert (usage["t1"]["cost_usd"], usage["t1"]["runs"], usage["t1"]["reviews"]) == (2.5, 2, 1)
 
 
-def test_limit_per_dollar_comes_from_readings_and_the_runs_between_them(tmp_path):
+def test_limit_per_dollar_compares_each_windows_rise_with_what_ran_in_it(tmp_path):
     store = Store(tmp_path / "t.db")
     now = time.time()
-    readings = [(now - 300, 0.10, 1), (now - 200, 0.30, 1), (now - 100, 0.05, 2)]  # the last is a new window
+    # A reading with every model call: the run ends only after the last one, past every pair of neighbours.
+    readings = [(now - 1000 + i * 10, 0.10 + i * 0.01, 1) for i in range(21)]  # 0.10 -> 0.30 in window 1
+    readings += [(now - 600, 0.05, 2), (now - 500, 0.15, 2)]  # window 2: +0.10
     store.db.executemany(
         "INSERT INTO limit_readings (ts, window, utilization, resets_at) VALUES (?, 'five_hour', ?, ?)", readings
     )
-    store.db.execute("INSERT INTO runs (kind, started_at, ended_at, cost_usd) VALUES ('task', ?, ?, 4.0)",
-                     (now - 290, now - 250))
-    store.db.execute("INSERT INTO runs (kind, started_at, ended_at, cost_usd) VALUES ('task', ?, ?, 99)",
-                     (now - 190, now - 150))  # ends across the window reset: not counted
-    assert store.limit_per_dollar(now - 3600) == pytest.approx(0.20 / 4.0)
+    runs = [(now - 1000, now - 770, 4.0),  # ends 30s after window 1's last reading: counted there
+            (now - 700, now - 550, 1.0),  # ends in window 2
+            (now - 5000, now - 4000, 50.0)]  # before any reading
+    store.db.executemany("INSERT INTO runs (kind, started_at, ended_at, cost_usd) VALUES ('task', ?, ?, ?)", runs)
+    assert store.limit_per_dollar(now - 3600) == pytest.approx((0.20 + 0.10) / 5.0)
     assert Store(tmp_path / "empty.db").limit_per_dollar(0) is None
+
+
+def test_unit_costs_price_each_models_weighted_tokens(tmp_path):
+    store = Store(tmp_path / "t.db")
+    run = store.start_run("task", "t1")
+    store.finish_run(run, 3, 2.0, False, model="m", input_tokens=100_000, cache_write_tokens=50_000,
+                     cache_read_tokens=1_000_000, output_tokens=40_000)
+    store.finish_run(store.start_run("task", "t2"), 1, 1.0, False)  # no tokens: left out
+    assert store.unit_costs() == {"m": pytest.approx(2.0 / (100_000 + 100_000 + 100_000 + 200_000))}
+
+
+def test_live_usage_estimates_a_run_while_it_goes():
+    from personal_agent.runner import LiveUsage
+
+    live = LiveUsage({"m": 1e-6}, per_dollar=0.08)
+    live.add("msg1", "m", {"input_tokens": 1000, "output_tokens": 10})
+    live.add("msg1", "m", {"input_tokens": 1000, "output_tokens": 200})  # the same call again: last one counts
+    live.add("msg2", "m", {"input_tokens": 0, "cache_read_input_tokens": 10_000, "output_tokens": 0})
+    snap = live.snapshot()
+    assert snap["tokens"] == {"input_tokens": 1000, "cache_write_tokens": 0, "cache_read_tokens": 10_000,
+                              "output_tokens": 200}
+    assert snap["calls"] == 2
+    assert snap["cost_usd"] == pytest.approx((1000 + 1000 + 1000) * 1e-6)
+    assert snap["limit_share"] == pytest.approx(snap["cost_usd"] * 0.08)
+    live.add("msg3", "new-model", {"input_tokens": 5})  # no price known yet: tokens only
+    assert live.snapshot()["cost_usd"] is None and live.snapshot()["limit_share"] is None
+    assert live.due() and not live.due()  # throttled
 
 
 def test_limit_readings_are_kept(tmp_path):
@@ -185,3 +214,33 @@ async def test_new_tasks_wait_while_the_five_hour_limit_is_nearly_used(tmp_path,
     await asyncio.wait_for(waiting, 1)
     bus.rate_limits = {"five_hour": {"utilization": 0.99, "resetsAt": time.time() - 1}}  # already reset
     await asyncio.wait_for(manager._wait_for_slot("t2"), 1)
+
+
+async def test_a_run_publishes_its_usage_as_it_goes(tmp_path, monkeypatch):
+    from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock
+
+    from personal_agent import runner
+    from personal_agent.bus import Bus
+
+    async def fake_messages(prompt, options, prompt_uuid=None, images=None):
+        for i in range(3):
+            yield AssistantMessage([TextBlock(f"step {i}")], "m", usage={"input_tokens": 100, "output_tokens": 10},
+                                   message_id=f"msg{i}", session_id="s")
+        yield ResultMessage("success", 1, 1, False, 3, "s", total_cost_usd=0.01, usage={"input_tokens": 300})
+
+    monkeypatch.setattr(runner, "_messages", fake_messages)
+    monkeypatch.setattr(runner, "PROGRESS_INTERVAL_S", 0)
+    bus = Bus()
+    published = []
+
+    async def publish(event):
+        published.append(event)
+
+    monkeypatch.setattr(bus, "publish", publish)
+    store = Store(tmp_path / "t.db")
+    events = [e async for e in runner.run_agent(ClaudeAgentOptions(), "go", store, bus, "task", "t1")]
+    progress = [e for e in published if e["type"] == "run_progress"]
+    assert [p["calls"] for p in progress] == [1, 2, 3]
+    assert progress[-1]["ref"] == "t1" and progress[-1]["kind"] == "task" and progress[-1]["model"] == "m"
+    assert progress[-1]["tokens"]["input_tokens"] == 300 and progress[-1]["cost_usd"] is None  # no price for "m" yet
+    assert events[-1]["type"] == "result"
