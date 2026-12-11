@@ -34,6 +34,8 @@ if config.billing == "subscription":
 store = Store()
 notifier = Notifier(config.notifications)
 bus = Bus(notifier)
+# The plan limits from before a restart: new tasks must not start as if none were used.
+bus.rate_limits = store.latest_limits()
 admin = Admin(bus)
 checkpoints = Checkpoints(store)
 tasks = TaskManager(config, store, bus)

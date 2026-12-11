@@ -555,6 +555,19 @@ class Store:
                 "INSERT INTO limit_readings (ts, window, utilization, resets_at) VALUES (?, ?, ?, ?)", rows
             )
 
+    def latest_limits(self) -> dict[str, dict[str, Any]]:
+        """Each plan window's last reading, while that window has not reset yet: what the limits were
+        before a restart, until the next model call reports them again."""
+        now = time.time()
+        rows = self.db.execute(
+            "SELECT window, utilization, resets_at FROM limit_readings r WHERE ts = "
+            "(SELECT MAX(ts) FROM limit_readings WHERE window = r.window)"
+        ).fetchall()
+        return {
+            r["window"]: {"utilization": r["utilization"], "resetsAt": r["resets_at"]}
+            for r in rows if r["resets_at"] and r["resets_at"] > now
+        }
+
     def usage_since(self, since: float) -> dict[str, float]:
         row = self.db.execute(
             "SELECT COUNT(*) AS runs, COALESCE(SUM(cost_usd), 0) AS cost FROM runs WHERE started_at >= ?",
