@@ -199,6 +199,16 @@ export function EventView({ event, edit }: { event: AgentEvent; edit?: { convId:
   const openTab = useApp((s) => s.openTab)
   switch (event.type) {
     case 'user':
+      if (event.auto) {
+        // Sent by the app when the chat's tasks finished or merged: one line per task, the rest folded.
+        const tasks = event.text.split('\n').filter((l) => l.startsWith('- Task ')).map((l) => l.slice(2))
+        return (
+          <details className="compacted">
+            <summary>Automatic update: {tasks.join(' · ') || 'task status'}</summary>
+            <div className="msg-text" style={{ whiteSpace: 'pre-wrap' }}>{event.text}</div>
+          </details>
+        )
+      }
       if (edit) {
         return (
           <UserMessage text={event.text} images={event.images} files={event.files} convId={edit.convId} index={edit.index} />

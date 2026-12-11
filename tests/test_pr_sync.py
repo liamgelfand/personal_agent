@@ -185,3 +185,119 @@ async def test_review_feedback_reads_inline_comments_reviews_and_conversation(mo
         "Review by octo (changes_requested): Needs a test",
         "Comment by dog: Thanks!",
     ]
+
+
+# --- automatic merging of tasks a chat started ------------------------------------------------------
+
+@pytest.fixture
+def merging(sync, monkeypatch):
+    """`sync` with a chat-started task t1, a fake merge, and the announcements recorded."""
+    merged: list[tuple[str, str]] = []
+    announced: list[tuple[str, str, str]] = []
+
+    async def merge_pr(cwd, url, sha, branch):
+        merged.append((url, sha))
+
+    async def watch(task, event, detail=""):
+        announced.append((task["id"], event, detail))
+
+    monkeypatch.setattr(github, "merge_pr", merge_pr)
+    sync.tasks.watchers.append(watch)
+    sync.merged, sync.announced = merged, announced
+    return sync
+
+
+def passing(**fields) -> PrStatus:
+    return PrStatus(**{"state": "OPEN", "checks": "passing", "head_sha": "abc", "mergeable": "MERGEABLE", **fields})
+
+
+async def test_a_chat_task_is_merged_once_ci_passes(merging):
+    await merging.add("t1", conversation_id="c1")
+    merging.statuses[PR] = passing(checks="pending")
+    await merging.sync.sync_all()
+    assert merging.merged == [] and merging.tasks.auto_merges(merging.store.task("t1"))
+
+    merging.statuses[PR] = passing()
+    await merging.sync.sync_all()
+    assert merging.merged == [(PR, "abc")]
+    assert merging.store.task("t1")["status"] == "merged"
+    assert merging.announced[-1][:2] == ("t1", "merged") and "CI passed" in merging.announced[-1][2]
+
+
+async def test_tasks_not_from_a_chat_or_with_the_setting_off_are_not_merged(merging):
+    await merging.add("t1")  # started from the IDE, not a chat
+    merging.statuses[PR] = passing()
+    await merging.sync.sync_all()
+    await merging.add("t2", conversation_id="c1", pr_url="https://github.com/octo/demo/pull/8")
+    merging.statuses["https://github.com/octo/demo/pull/8"] = passing()
+    merging.sync.config.auto_merge_tasks = False
+    await merging.sync.sync_all()
+    assert merging.merged == []
+
+
+async def test_open_findings_a_draft_or_requested_changes_keep_it_open(merging):
+    await merging.add("t1", conversation_id="c1")
+    merging.store.save_review("r@t1", {"verdict": "request_changes", "summary": "",
+                                       "findings": [{"severity": "blocking"}]})
+    merging.statuses[PR] = passing()
+    await merging.sync.sync_all()
+    merging.store.save_review("r@t1", {"verdict": "approve", "summary": "", "findings": []})
+    for status in (passing(draft=True), passing(review="CHANGES_REQUESTED"), passing(mergeable="UNKNOWN")):
+        merging.statuses[PR] = status
+        await merging.sync.sync_all()
+    assert merging.merged == []
+
+
+async def test_no_checks_waits_for_ci_only_when_the_repo_has_workflows(merging):
+    await merging.add("t1", conversation_id="c1")
+    merging.statuses[PR] = passing(checks=None)
+    workflows = merging.repo / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "ci.yml").write_text("on: push\n")
+    await merging.sync.sync_all()
+    assert merging.merged == []
+    (workflows / "ci.yml").unlink()
+    await merging.sync.sync_all()
+    assert merging.merged == [(PR, "abc")] and "no CI" in merging.announced[-1][2]
+
+
+async def test_a_conflict_is_reported_once_per_head(merging):
+    await merging.add("t1", conversation_id="c1")
+    merging.statuses[PR] = passing(mergeable="CONFLICTING")
+    await merging.sync.sync_all()
+    await merging.sync.sync_all()
+    assert merging.merged == []
+    assert merging.announced == [("t1", "merge_failed", "Could not merge it automatically: "
+                                                        "it conflicts with the base branch")]
+    merging.statuses[PR] = passing(head_sha="def")  # a follow-up resolved it
+    await merging.sync.sync_all()
+    assert merging.merged == [(PR, "def")]
+
+
+async def test_a_refused_merge_is_reported(merging, monkeypatch):
+    async def refuse(cwd, url, sha, branch):
+        raise RuntimeError("Head branch was modified")
+
+    monkeypatch.setattr(github, "merge_pr", refuse)
+    await merging.add("t1", conversation_id="c1")
+    merging.statuses[PR] = passing()
+    await merging.sync.sync_all()
+    assert merging.announced == [("t1", "merge_failed", "Could not merge it automatically: Head branch was modified")]
+    assert merging.store.task("t1")["status"] == "ready"
+
+
+async def test_merge_pr_merges_at_the_checked_commit_and_deletes_the_branch(monkeypatch, tmp_path):
+    calls: list[tuple[str, ...]] = []
+
+    async def fake_gh(cwd, *args):
+        calls.append(args)
+        if args[2] == "DELETE":
+            raise RuntimeError("Reference does not exist")  # already deleted on merge: fine
+        return ""
+
+    monkeypatch.setattr(github, "gh", fake_gh)
+    await github.merge_pr(tmp_path, PR, "abc", "agent/t1")
+    assert calls == [
+        ("api", "-X", "PUT", "repos/octo/demo/pulls/7/merge", "-f", "merge_method=merge", "-f", "sha=abc"),
+        ("api", "-X", "DELETE", "repos/octo/demo/git/refs/heads/agent/t1"),
+    ]

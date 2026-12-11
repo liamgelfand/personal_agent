@@ -162,6 +162,14 @@ class TaskManager:
         for group_id in {t["group_id"] for t in self.store.tasks() if t["group_id"]}:
             self._judge_later(group_id)
 
+    def auto_merges(self, task: dict[str, Any]) -> bool:
+        """Whether the app merges this task's PR itself once CI passes (see PrSync): a ready task a chat
+        started, with an open PR and a clean final review."""
+        return (
+            self.config.auto_follow_tasks and self.config.auto_merge_tasks and bool(task.get("conversation_id"))
+            and task["status"] == "ready" and task["pr_state"] == "open" and judge.clean_review(self.store, task)
+        )
+
     async def announce(self, task: dict[str, Any], event: str, detail: str = "") -> None:
         """Tell the watchers (the chat that started the task) something happened: ready, failed,
         merged, closed, ci_failed. Never lets a watcher's failure break the task pipeline."""
@@ -325,8 +333,9 @@ class TaskManager:
             raise RuntimeError(task["finish_error"] or "could not open a PR")
         return task["pr_url"]
 
-    async def pr_merged(self, task_id: str) -> None:
-        """The task's PR was merged on GitHub: its worktree and local branch are no longer needed."""
+    async def pr_merged(self, task_id: str, detail: str = "") -> None:
+        """The task's PR was merged on GitHub: its worktree and local branch are no longer needed.
+        `detail` says how, when the app merged it itself."""
         async with self.finish_locks[task_id]:
             task = self.store.task(task_id)
             if task["status"] not in SETTLED:
@@ -334,10 +343,10 @@ class TaskManager:
             repo = self.config.repo(task["repo"])
             await gitops.remove_worktree(repo.path, Path(task["worktree"]), task["branch"])
             note = {"type": "finished", "agent": "pipeline", "url": task["pr_url"], "pr_state": "merged",
-                    "text": "The pull request was merged on GitHub; removed the task's worktree"}
+                    "text": f"{detail or 'The pull request was merged on GitHub'}; removed the task's worktree"}
             await self._emit(task_id, note)
             merged = await self._publish_task(task_id, status="merged", pr_state="merged")
-            await self.announce(merged, "merged")
+            await self.announce(merged, "merged", detail)
             if self.bus.notifier:
                 await self.bus.notifier.send("PR merged", f"{task['title']} ({task['repo']})")
 

@@ -162,6 +162,10 @@ class Config(BaseModel):
     # The chat that started a task gets an automatic message when the task finishes, fails, or its PR is
     # merged, closed or fails CI, so the agent carries on with the plan by itself.
     auto_follow_tasks: bool = True
+    # With auto_follow_tasks: a task started from a chat has its PR merged by the app (a merge commit) once
+    # its final review is clean and CI passes on the commit that gets merged, so the chat's plan goes on
+    # by itself. Not for tasks started any other way, and the agent itself still asks before any merge.
+    auto_merge_tasks: bool = True
     auto_approve: bool = False
     # true: no guard at all. Agents never ask and nothing is blocked (force pushes, pushes to main, merging,
     # editing this file, files outside the workspace). Chat mode stays read-only.
