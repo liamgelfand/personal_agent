@@ -20,6 +20,7 @@ CONFIG_PATH = Path(os.environ.get("PERSONAL_AGENT_CONFIG") or PROJECT_ROOT / "co
 DATA_DIR = Path(os.environ.get("PERSONAL_AGENT_DATA") or PROJECT_ROOT / "data").resolve()
 SCRATCH_DIR = DATA_DIR / "scratch"  # working directory for conversations with no repo
 WORKTREES_DIR = DATA_DIR / "worktrees"  # one git worktree per agent task
+DISCARDED_DIR = DATA_DIR / "discarded"  # patches of unmerged work from discarded tasks
 LOGS_DIR = DATA_DIR / "logs"
 
 

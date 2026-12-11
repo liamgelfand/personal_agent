@@ -374,6 +374,27 @@ def remove_dependency_links(worktree: Path) -> None:
         _unlink_dir(worktree / rel)
 
 
+async def save_unmerged_work(repo: Path, worktree: Path, base: str, out: Path) -> Path | None:
+    """Before a task worktree is deleted: if it holds work the repo's checkout doesn't have (changes
+    not committed, or commits not merged into the checked-out branch), write the task's whole change
+    since `base` to `out` as a patch (`git apply` brings it back). Returns the patch, or None."""
+    if not worktree.is_dir():
+        return None
+    dirty = bool((await git(worktree, "status", "--porcelain", check=False)).strip())
+    head = (await git(worktree, "rev-parse", "HEAD", check=False)).strip()
+    in_checkout = await procs.run("git", "-C", str(repo), "merge-base", "--is-ancestor", head or "HEAD", "HEAD")
+    merged = bool(head) and in_checkout.returncode == 0
+    if not dirty and merged:
+        return None
+    await git(worktree, "add", "-A", check=False)  # untracked files too; the worktree goes anyway
+    patch = await git(worktree, "diff", "--cached", "--binary", base, check=False)
+    if not patch.strip():
+        return None
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(patch, encoding="utf-8", newline="")
+    return out
+
+
 async def remove_worktree(repo: Path, path: Path, branch: str) -> None:
     # Unlink shared node_modules first, so neither git nor rmtree can reach into the main checkout's copy.
     remove_dependency_links(path)

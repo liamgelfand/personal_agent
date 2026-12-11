@@ -22,7 +22,7 @@ from claude_agent_sdk import ClaudeAgentOptions
 from . import bootstrap, github, gitops, judge, secretscan
 from .agents import NO_ATTRIBUTION, load_agent
 from .bus import Bus
-from .config import WORKTREES_DIR, Access, Config
+from .config import DISCARDED_DIR, WORKTREES_DIR, Access, Config
 from .guards import ApprovalPolicy, guard_hook
 from .review import has_open_findings, review_workspace
 from .runner import run_agent
@@ -245,12 +245,14 @@ class TaskManager:
             self.running[task_id] = asyncio.create_task(self._pipeline(task_id))
         return task
 
-    async def discard(self, task_id: str) -> None:
+    async def discard(self, task_id: str) -> Path | None:
+        """Delete the task's worktree and branch. Work not merged anywhere is saved as a patch first;
+        returns that patch, if any."""
         # A running finish step (push, gh) completes first rather than lose its worktree halfway.
         async with self.finish_locks[task_id]:
-            await self._discard(task_id)
+            return await self._discard(task_id)
 
-    async def _discard(self, task_id: str) -> None:
+    async def _discard(self, task_id: str) -> Path | None:
         # Wait for a running pipeline to actually end (and its Claude Code process to exit) before
         # deleting the worktree it is working in; on Windows the folder is locked until then.
         if job := self.running.get(task_id):
@@ -259,8 +261,13 @@ class TaskManager:
             await asyncio.wait({job}, timeout=30)
         task = self.store.task(task_id)
         repo = self.config.repo(task["repo"])
-        await gitops.remove_worktree(repo.path, Path(task["worktree"]), task["branch"])
+        worktree = Path(task["worktree"])
+        saved = await gitops.save_unmerged_work(
+            repo.path, worktree, task["base_sha"], DISCARDED_DIR / f"{repo.name}-{task_id}.patch"
+        )
+        await gitops.remove_worktree(repo.path, worktree, task["branch"])
         await self._publish_task(task_id, status="discarded")
+        return saved
 
     async def merge(self, task_id: str, message: str | None) -> str:
         """Merge the task branch into the repo's checked-out branch, then remove the worktree.

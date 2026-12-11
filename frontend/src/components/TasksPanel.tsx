@@ -225,10 +225,21 @@ export function TasksPanel({ repo }: { repo: string }) {
     }
   }
 
+  // Asked inside the card rather than with confirm(), which the desktop window may not show reliably.
+  const [confirming, setConfirming] = useState<string | null>(null)
+
   async function discard(t: Task) {
-    if (!confirm(`Discard "${t.title}"? This deletes its worktree and the branch ${t.branch}.`)) return
+    setConfirming(null)
     if (workspace?.task === t.id) setWorkspace({ repo: t.repo, task: null })
-    await api.discardTask(t.id).catch(showError)
+    setOpening((o) => ({ ...o, [t.id]: true }))
+    try {
+      const { saved } = await api.discardTask(t.id)
+      if (saved) showInfo(`Discarded. Its unmerged changes are saved in ${saved}`)
+    } catch (e) {
+      showError(e)
+    } finally {
+      setOpening((o) => ({ ...o, [t.id]: false }))
+    }
   }
 
   return (
@@ -256,7 +267,29 @@ export function TasksPanel({ repo }: { repo: string }) {
         const merged = t.status === 'merged'
         return (
           <div key={t.id} className={`task-row ${workspace?.task === t.id ? 'current' : ''}`}>
-            <div className="task-title">{t.title}</div>
+            <div className="task-head">
+              <div className="task-title">{t.title}</div>
+              {!active && (
+                <button
+                  className="icon-btn task-delete"
+                  onClick={() => setConfirming(confirming === t.id ? null : t.id)}
+                  disabled={opening[t.id]}
+                  aria-label="Discard task"
+                  title="Discard: delete its worktree and branch (unmerged work is saved as a patch)"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+            {confirming === t.id && (
+              <div className="task-confirm small">
+                <span>
+                  Delete its worktree and branch?{merged ? '' : ' Work not merged yet is saved as a patch first.'}
+                </span>
+                <button className="btn sm danger" onClick={() => discard(t)}>Discard</button>
+                <button className="btn sm" onClick={() => setConfirming(null)}>Cancel</button>
+              </div>
+            )}
             <div className="task-meta">
               <StatusDot status={t.status} />
               <GitBranch size={12} />
@@ -315,7 +348,9 @@ export function TasksPanel({ repo }: { repo: string }) {
                   Address review
                 </button>
               )}
-              {!active && !merged && <button className="btn sm danger" onClick={() => discard(t)} disabled={opening[t.id]}>Discard</button>}
+              {!active && !merged && (
+                <button className="btn sm danger" onClick={() => setConfirming(t.id)} disabled={opening[t.id]}>Discard</button>
+              )}
             </div>
           </div>
         )

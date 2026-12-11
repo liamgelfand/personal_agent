@@ -70,7 +70,8 @@ export const api = {
   schedules: () => request<ScheduleInfo[]>('GET', '/api/schedules'),
   runSchedule: (name: string) => request<Task[]>('POST', `/api/schedules/${encodeURIComponent(name)}/run`),
   openPr: (id: string) => request<{ url: string }>('POST', `/api/tasks/${id}/pr`),
-  discardTask: (id: string) => request('DELETE', `/api/tasks/${id}`),
+  // saved: where unmerged work was kept as a patch before the worktree went, if there was any
+  discardTask: (id: string) => request<{ ok: boolean; saved: string | null }>('DELETE', `/api/tasks/${id}`),
 
   tree: (ws: WorkspaceRef) =>
     request<{ root: string; access: string; files: string[]; dirs: string[] }>('GET', `/api/fs/tree?${wsQuery(ws)}`),
