@@ -274,6 +274,12 @@ svg { flex-shrink: 0; }
 .task-row { padding: 10px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
 .task-row.current { background: var(--surface-2); }
 .task-row .task-title { font-weight: 500; }
+.task-head { display: flex; align-items: flex-start; gap: 6px; }
+.task-head .task-title { flex: 1; min-width: 0; }
+.task-delete { flex: none; margin: -3px -4px 0 0; opacity: 0.55; }
+.task-row:hover .task-delete, .task-delete:focus-visible { opacity: 1; }
+.task-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-radius: var(--radius); background: var(--surface-2); }
+.task-confirm > span { flex: 1 1 100%; }
 .task-meta { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--text-3); font-size: 12px; }
 .task-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .notices { display: flex; flex-direction: column; gap: 8px; padding: 10px 8px; border-bottom: 1px solid var(--border); }

@@ -90,5 +90,5 @@ async def open_pr(task_id: str) -> dict:
 @router.delete("/{task_id}")
 async def discard_task(task_id: str) -> dict:
     services.store.task(task_id) or not_found("task")
-    await services.tasks.discard(task_id)
-    return {"ok": True}
+    saved = await services.tasks.discard(task_id)
+    return {"ok": True, "saved": str(saved) if saved else None}

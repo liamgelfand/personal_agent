@@ -282,3 +282,28 @@ def test_store_conversations(tmp_path):
     assert [c["id"] for c in store.conversations(repo="r")] == [linked["id"]]
     assert [c["id"] for c in store.conversations(query="parser")] == [conv["id"]]
     assert store.events(conversation_id=conv["id"]) == [{"type": "user", "text": "find the parser bug"}]
+
+
+async def test_unmerged_task_work_is_saved_as_a_patch_before_its_worktree_goes(repo, tmp_path):
+    base = (await gitops.head_sha(repo)).strip()
+    wt = tmp_path / "wt"
+    await gitops.add_worktree(repo, wt, "agent/x", base)
+    out = tmp_path / "saved" / "x.patch"
+    assert await gitops.save_unmerged_work(repo, wt, base, out) is None  # nothing done yet
+
+    (wt / "a.py").write_text("two\n", newline="")
+    (wt / "new.py").write_text("new\n", newline="")
+    assert await gitops.save_unmerged_work(repo, wt, base, out) == out
+    patch = out.read_text()
+    assert "+two" in patch and "new.py" in patch
+
+    # Committed and merged into the checkout: nothing to save.
+    sh(wt, "git", "commit", "-qm", "work")
+    out.unlink()
+    assert await gitops.save_unmerged_work(repo, wt, base, out) == out  # committed, not merged yet
+    sh(repo, "git", "merge", "-q", "agent/x")
+    out.unlink()
+    assert await gitops.save_unmerged_work(repo, wt, base, out) is None and not out.exists()
+
+    await gitops.remove_worktree(repo, wt, "agent/x")
+    assert await gitops.save_unmerged_work(repo, wt, base, out) is None  # the worktree is gone
