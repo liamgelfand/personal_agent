@@ -244,3 +244,20 @@ async def test_a_run_publishes_its_usage_as_it_goes(tmp_path, monkeypatch):
     assert progress[-1]["ref"] == "t1" and progress[-1]["kind"] == "task" and progress[-1]["model"] == "m"
     assert progress[-1]["tokens"]["input_tokens"] == 300 and progress[-1]["cost_usd"] is None  # no price for "m" yet
     assert events[-1]["type"] == "result"
+
+
+def test_the_last_limits_survive_a_restart_until_their_window_resets(tmp_path):
+    store = Store(tmp_path / "t.db")
+    later = time.time() + 3600
+    store.add_limit_readings({"five_hour": {"utilization": 0.5, "resetsAt": later}})
+    store.add_limit_readings({"five_hour": {"utilization": 0.97, "resetsAt": later},
+                              "seven_day": {"utilization": 0.2, "resetsAt": time.time() - 1}})  # already reset
+    assert store.latest_limits() == {"five_hour": {"utilization": 0.97, "resetsAt": later}}
+    # The task queue reads them like a live reading: a restarted server still holds new tasks.
+    from personal_agent import tasks as tasks_module
+    from personal_agent.bus import Bus
+
+    bus = Bus()
+    bus.rate_limits = store.latest_limits()
+    manager = tasks_module.TaskManager(Config(workspace=tmp_path), store, bus)
+    assert manager._limit_pause() == (0.97, later)
