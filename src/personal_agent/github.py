@@ -47,6 +47,9 @@ class PrStatus:
     failed_checks: list[str] = field(default_factory=list)
     review: str | None = None  # APPROVED, CHANGES_REQUESTED, REVIEW_REQUIRED, or None
     comments: int = 0  # review comments, reviews with a message, and conversation comments
+    head_sha: str = ""  # the commit the checks ran on
+    mergeable: str = "UNKNOWN"  # MERGEABLE, CONFLICTING or UNKNOWN (GitHub still computing it)
+    draft: bool = False
 
 
 def summarize_checks(rollup: list[dict[str, Any]]) -> tuple[str | None, list[str]]:
@@ -72,7 +75,7 @@ def _pr_ref(url: str) -> tuple[str, str, str]:
 
 
 async def pr_status(cwd: Path, url: str) -> PrStatus:
-    fields = "state,statusCheckRollup,reviewDecision,reviews,comments"
+    fields = "state,statusCheckRollup,reviewDecision,reviews,comments,headRefOid,mergeable,isDraft"
     data = json.loads(await gh(cwd, "pr", "view", url, "--json", fields))
     checks, failed = summarize_checks(data.get("statusCheckRollup") or [])
     owner, repo, number = _pr_ref(url)
@@ -81,7 +84,22 @@ async def pr_status(cwd: Path, url: str) -> PrStatus:
     return PrStatus(
         state=data["state"], checks=checks, failed_checks=failed, review=data.get("reviewDecision") or None,
         comments=inline + len(reviews) + len(data.get("comments") or []),
+        head_sha=data.get("headRefOid") or "", mergeable=data.get("mergeable") or "UNKNOWN",
+        draft=bool(data.get("isDraft")),
     )
+
+
+async def merge_pr(cwd: Path, url: str, sha: str, branch: str) -> None:
+    """Merge a PR with a merge commit, only if its head is still `sha` (the commit the checks passed
+    on), then delete its branch on GitHub. Through the API rather than `gh pr merge`, which would
+    also try to delete the local branch, and that one is checked out in the task's worktree."""
+    owner, repo, number = _pr_ref(url)
+    await gh(cwd, "api", "-X", "PUT", f"repos/{owner}/{repo}/pulls/{number}/merge",
+             "-f", "merge_method=merge", "-f", f"sha={sha}")
+    try:
+        await gh(cwd, "api", "-X", "DELETE", f"repos/{owner}/{repo}/git/refs/heads/{branch}")
+    except RuntimeError:
+        pass  # already deleted (the repo may do that on merge); the PR is merged either way
 
 
 async def review_feedback(cwd: Path, url: str) -> list[str]:

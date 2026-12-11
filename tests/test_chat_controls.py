@@ -316,3 +316,83 @@ async def test_turn_results_keep_the_context_size(chat):
     result = [e for e in chat.store.events(conversation_id=chat.conv) if e["type"] == "result"][0]
     assert (result["context_tokens"], result["context_window"], result["cost_usd"]) == (40_000, 200_000, 0.5)
     assert result["tokens"]["output_tokens"] == 4 and result["model"] == "claude-sonnet-5-5"
+
+
+# --- automatic task updates ---------------------------------------------------------------------
+
+def add_task(store, conv_id, task_id, **fields):
+    store.create_task(id=task_id, conversation_id=conv_id, repo="r", title=f"Title {task_id}", spec="s",
+                      branch=f"agent/{task_id}", base_sha="0" * 40, worktree=f"/wt/{task_id}")
+    return store.update_task(task_id, **fields) if fields else store.task(task_id)
+
+
+def follow(chat, auto_merges=lambda task: False):
+    chat.manager.tasks = SimpleNamespace(auto_merges=auto_merges)
+    return chat.manager.on_task_event
+
+
+async def test_a_task_update_runs_a_turn_marked_automatic(chat):
+    on_event = follow(chat)
+    add_task(chat.store, chat.conv, "t2", status="implementing")
+    task = add_task(chat.store, chat.conv, "t1", status="merged", pr_url="https://github.com/o/r/pull/1")
+    await on_event(task, "merged", "Merged automatically: the final review was clean and CI passed")
+    await chat.settle()
+    prompt = chat.calls[0]["prompt"]
+    assert prompt.startswith("[Automatic update]\n- Task t1 \"Title t1\" (r) was merged.")
+    assert "PR: https://github.com/o/r/pull/1" in prompt and "Merged automatically" in prompt
+    assert 'Still running from this chat: t2 "Title t2" (implementing)' in prompt
+    assert "what you are starting now" in prompt
+    user = next(e for e in chat.store.events(conversation_id=chat.conv) if e["type"] == "user")
+    assert user["auto"] is True
+
+
+async def test_updates_that_arrive_during_a_turn_share_one_message(chat):
+    on_event = follow(chat)
+    chat.hold.clear()
+    await chat.manager.submit(chat.conv, "build the plan")
+    await asyncio.sleep(0)
+    for task_id in ("t1", "t2"):
+        await on_event(add_task(chat.store, chat.conv, task_id, status="failed", error="boom"), "failed")
+    assert len(chat.manager.queues[chat.conv]) == 1
+    assert chat.published[-1]["queue"][0]["prompt"] == "Automatic update (2)"
+    chat.hold.set()
+    await chat.settle()
+    assert len(chat.calls) == 2
+    second = chat.calls[1]["prompt"]
+    assert '- Task t1 "Title t1" (r) failed.\n  Error: boom' in second and '- Task t2 "Title t2" (r) failed.' in second
+
+
+async def test_a_task_the_app_merges_itself_gets_a_line_not_a_turn(chat):
+    on_event = follow(chat, auto_merges=lambda task: True)
+    await on_event(add_task(chat.store, chat.conv, "t1", status="ready"), "ready")
+    await chat.settle()
+    assert chat.calls == []
+    line = chat.store.events(conversation_id=chat.conv)[-1]
+    assert line["agent"] == "pipeline" and "merges automatically once CI passes" in line["text"]
+
+
+async def test_automatic_turns_stop_after_a_streak_until_the_user_writes(chat, monkeypatch):
+    from personal_agent import chat as chat_module
+
+    monkeypatch.setattr(chat_module, "MAX_AUTO_TURNS", 2)
+    on_event = follow(chat)
+    task = add_task(chat.store, chat.conv, "t1", status="failed")
+    for _ in range(3):
+        await on_event(task, "failed")
+        await chat.settle()
+    assert len(chat.calls) == 2
+    assert "waits for you" in chat.store.events(conversation_id=chat.conv)[-1]["message"]
+    await chat.manager.submit(chat.conv, "keep going")
+    await chat.settle()
+    await on_event(task, "failed")
+    await chat.settle()
+    assert len(chat.calls) == 4
+
+
+async def test_task_updates_can_be_turned_off_and_skip_tasks_from_elsewhere(chat):
+    on_event = follow(chat)
+    await on_event(add_task(chat.store, None, "t0", status="ready"), "ready")
+    chat.manager.config.auto_follow_tasks = False
+    await on_event(add_task(chat.store, chat.conv, "t1", status="ready"), "ready")
+    await chat.settle()
+    assert chat.calls == []

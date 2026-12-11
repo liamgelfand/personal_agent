@@ -28,7 +28,7 @@ from .config import SCRATCH_DIR, Access, Config, Repo
 from .guards import ApprovalPolicy, guard_hook
 from .runner import run_agent
 from .store import Store
-from .tasks import TaskManager
+from .tasks import ACTIVE, TaskManager
 
 BASE_TOOLS = [
     "Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "Bash", "WebSearch", "WebFetch", "TodoWrite", "Agent", "Task",
@@ -66,6 +66,23 @@ START_TASK_SCHEMA = {
     },
     "required": ["repo", "title", "spec"],
 }
+# Automatic task updates (see ChatManager.on_task_event): what happened, and what the agent should do.
+TASK_EVENTS = {
+    "ready": "finished and is ready", "failed": "failed", "merged": "was merged",
+    "closed": "had its PR closed without merging", "ci_failed": "has failing CI checks on its PR",
+    "merge_failed": "could not be merged automatically",
+}
+TASK_UPDATE_INSTRUCTIONS = """
+Carry on with the plan without waiting for me:
+- Clean PRs are merged automatically once CI passes. Don't merge them yourself.
+- Start the next tasks whose prerequisites are now merged. A new task branches from the latest main, so it \
+has their code. Start tasks that don't depend on each other together.
+- A failed task, failing CI or a merge conflict: fix it with follow_up_task (for a conflict, ask it to merge \
+the base branch into its branch and resolve it), unless it needs my decision.
+Reply in a few short lines: what merged or finished, what you are starting now, and what is still running. \
+Once the whole plan is done and nothing is running, end with a short summary of everything that was done, \
+with the PR links. Ask me only about what needs my decision."""
+MAX_AUTO_TURNS = 20  # automatic updates in a row before the agent waits for the user
 # What a turn's result event keeps: how it ended, its cost, and how full the context window got.
 RESULT_FIELDS = (
     "type", "is_error", "num_turns", "cost_usd", "session_cost_usd", "errors", "context_tokens", "context_window",
@@ -89,6 +106,9 @@ class Queued:
     prompt: str
     images: list[str] = field(default_factory=list)  # attachment ids
     files: list[dict[str, str]] = field(default_factory=list)  # PDFs and text files: [{id, name}]
+    # Automatic task updates (task id, event, detail), sent by the app rather than typed. Updates that
+    # arrive while the chat is busy share one message, written when it runs so it has the latest state.
+    updates: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 def _fresh_context(events: list[dict[str, Any]], limit: int = RECAP_CHARS) -> str:
@@ -182,11 +202,12 @@ class ChatManager:
 
     def start(
         self, conv_id: str, prompt: str, images: list[str] | None = None, files: list[dict[str, str]] | None = None,
+        auto: bool = False,
     ) -> bool:
         if not prompt.strip() or conv_id in self.running or not self.store.conversation(conv_id):
             return False
         self.running[conv_id] = asyncio.create_task(
-            self._turn(conv_id, prompt, images=images or [], files=files or [])
+            self._turn(conv_id, prompt, images=images or [], files=files or [], auto=auto)
         )
         return True
 
@@ -204,7 +225,8 @@ class ChatManager:
 
     async def publish_queue(self, conv_id: str) -> None:
         queue = [
-            {"prompt": q.prompt, "images": len(q.images), "files": len(q.files)}
+            {"prompt": q.prompt or f"Automatic update ({len(q.updates)})",
+             "images": len(q.images), "files": len(q.files)}
             for q in self.queues.get(conv_id, [])
         ]
         await self.bus.publish({"type": "chat_queue", "conversation_id": conv_id, "queue": queue})
@@ -227,7 +249,65 @@ class ChatManager:
             if not queue:
                 del self.queues[conv_id]
             asyncio.create_task(self.publish_queue(conv_id))
-            self.start(conv_id, queued.prompt, queued.images, queued.files)
+            if queued.updates:
+                self.start(conv_id, self._task_updates(conv_id, queued.updates), auto=True)
+            else:
+                self.start(conv_id, queued.prompt, queued.images, queued.files)
+
+    async def on_task_event(self, task: dict[str, Any], event: str, detail: str = "") -> None:
+        """A TaskManager watcher. A task this chat started finished or its PR changed: hand that to the
+        agent as a message, so it carries the plan on (start the next tasks, fix failures) without waiting
+        for the user. A ready task the app will merge itself only gets a line in the chat, not a turn."""
+        conv_id = task.get("conversation_id")
+        if not self.config.auto_follow_tasks or not conv_id or not self.store.conversation(conv_id):
+            return
+        if event == "ready" and self.tasks.auto_merges(task):
+            text = f"Task \"{task['title']}\" is ready. Its PR merges automatically once CI passes."
+            await self._emit(conv_id, {"type": "text", "agent": "pipeline", "text": text})
+            return
+        users = [e for e in self.store.events(conversation_id=conv_id) if e["type"] == "user"]
+        streak = len(users) - next((i + 1 for i in range(len(users) - 1, -1, -1) if not users[i].get("auto")), 0)
+        if streak >= MAX_AUTO_TURNS:
+            await self._emit(conv_id, {"type": "warning", "message": (
+                f"Task \"{task['title']}\" {TASK_EVENTS[event]}, but the agent has acted on its own "
+                f"{MAX_AUTO_TURNS} times in a row, so it waits for you before going on.")})
+            return
+        update = (task["id"], event, detail)
+        if conv_id not in self.running:
+            self.start(conv_id, self._task_updates(conv_id, [update]), auto=True)
+            return
+        queue = self.queues.setdefault(conv_id, [])
+        if queue and queue[-1].updates:
+            queue[-1].updates.append(update)
+        else:
+            queue.append(Queued("", updates=[update]))
+        await self.publish_queue(conv_id)
+
+    def _task_updates(self, conv_id: str, updates: list[tuple[str, str, str]]) -> str:
+        """The automatic message: what happened to which tasks, what else this chat has in flight, and
+        what the agent should do next."""
+        lines = ["[Automatic update]"]
+        for task_id, event, detail in updates:
+            task = self.store.task(task_id)
+            lines.append(f"- Task {task_id} \"{task['title']}\" ({task['repo']}) {TASK_EVENTS[event]}.")
+            if task.get("pr_url"):
+                lines.append(f"  PR: {task['pr_url']}")
+            if review := self.store.review(f"{task['repo']}@{task_id}"):
+                open_findings = sum(f["severity"] != "nit" for f in review.get("findings", []))
+                lines.append(f"  Final review: {review.get('summary', '')} ({open_findings} open findings)")
+            for label, key in (("Error", "error"), ("Note", "finish_error")):
+                if task.get(key):
+                    lines.append(f"  {label}: {task[key]}")
+            if detail:
+                lines.append(f"  {detail}")
+        mine = [t for t in self.store.tasks() if t["conversation_id"] == conv_id]
+        running = [f'{t["id"]} "{t["title"]}" ({t["status"]})' for t in mine if t["status"] in ACTIVE]
+        waiting = [f'{t["id"]} "{t["title"]}"' for t in mine if self.tasks.auto_merges(t)]
+        lines.append("Still running from this chat: " + ("; ".join(running) or "none"))
+        if waiting:
+            lines.append("Waiting for CI, then merged automatically: " + "; ".join(waiting))
+        lines.append(TASK_UPDATE_INSTRUCTIONS)
+        return "\n".join(lines)
 
     def compact(self, conv_id: str) -> None:
         """Replace the chat's agent session with a summary of it, to free up the context window.
@@ -500,7 +580,7 @@ class ChatManager:
 
     async def _turn(
         self, conv_id: str, prompt: str, rewind: Rewind | None = None, images: list[str] | None = None,
-        files: list[dict[str, str]] | None = None,
+        files: list[dict[str, str]] | None = None, auto: bool = False,
     ) -> None:
         # Everything runs inside the try, so a failure or Stop at any point still clears "busy".
         history: list[dict[str, Any]] = []
@@ -527,6 +607,8 @@ class ChatManager:
                 user["images"] = images
             if files:
                 user["files"] = files
+            if auto:
+                user["auto"] = True
             user_id = await self._emit(conv_id, user)
             for warning in rewind.warnings if rewind else []:
                 await self._emit(conv_id, {"type": "warning", "message": warning})

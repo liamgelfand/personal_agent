@@ -67,7 +67,7 @@ export type Review = {
 
 // Persisted conversation/task events plus live-only ones.
 export type AgentEvent =
-  | { type: 'user'; text: string; images?: string[]; files?: AttachedFile[] } // images: attachment ids
+  | { type: 'user'; text: string; images?: string[]; files?: AttachedFile[]; auto?: boolean } // images: attachment ids; auto: a task update the app sent
   | { type: 'text'; agent: string; text: string }
   | { type: 'tool'; agent: string; name: string; summary: string; subagent: string | null }
   | {

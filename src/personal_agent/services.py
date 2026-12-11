@@ -41,6 +41,7 @@ checkpoints = Checkpoints(store)
 tasks = TaskManager(config, store, bus)
 chats = ChatManager(config, store, bus, tasks, checkpoints)
 pr_sync = PrSync(config, store, bus, tasks)
+tasks.watchers += [chats.on_task_event, pr_sync.on_task_event]
 scheduler = Scheduler(config, store, bus, tasks)
 updater = Updater(config, admin, lambda: any(busy().values()))
 terminals = Terminals()
