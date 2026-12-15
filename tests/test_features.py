@@ -898,7 +898,7 @@ def _resume_manager(tmp_path, monkeypatch, fail_resume=False):
         yield {"type": "session", "session_id": "new-session"}
         yield {"type": "result", "is_error": False, "errors": None, "session_id": "new-session"}
 
-    async def fake_review(ws, config, store, bus, stats=None):
+    async def fake_review(ws, config, store, bus, stats=None, tiered=False):
         return {"verdict": "approve", "summary": "ok", "findings": []}
 
     monkeypatch.setattr(tasks_mod, "run_agent", fake_run_agent)
@@ -973,7 +973,7 @@ async def test_no_automatic_pr_while_the_final_review_has_open_findings(tmp_path
         finished.append(task_id)
         return {}
 
-    async def still_blocking(ws, config, store, bus, stats=None):
+    async def still_blocking(ws, config, store, bus, stats=None, tiered=False):
         return {"verdict": "changes_requested", "summary": "no", "findings": [
             {"severity": "blocking", "file": "a.py", "line": 1, "title": "t", "detail": "d"},
         ]}
@@ -1090,7 +1090,7 @@ async def test_agents_dying_with_the_server_leave_tasks_resumable(tmp_path, monk
             raise RuntimeError("Command failed with exit code 3221225786")  # the child got Ctrl+C
         # otherwise the stream just ends with no result
 
-    async def interrupted_review(ws, config, store, bus, stats=None):
+    async def interrupted_review(ws, config, store, bus, stats=None, tiered=False):
         return {"verdict": "changes_requested", "summary": "Review was interrupted.", "findings": []}
 
     monkeypatch.setattr(tasks_mod, "run_agent", dies_on_shutdown)
@@ -1237,7 +1237,7 @@ async def test_start_task_takes_the_repo_by_name(chat):
     created = []
 
     class Tasks:
-        async def create_attempts(self, repo, title, spec, conversation_id, attempts):
+        async def create_attempts(self, repo, title, spec, conversation_id, attempts, important=False):
             created.append((repo, attempts))
             return [{"id": f"t{n}", "title": title, "branch": f"agent/x{n}"} for n in range(1, attempts + 1)]
 

@@ -24,6 +24,8 @@ models:            # aliases ("opus", "sonnet", "haiku") or full model IDs
   implementer: opus
   reviewer: opus
   researcher: sonnet
+  important: opus       # implementer of tasks started as important
+  light_reviewer: haiku  # reviewer of small task diffs
 
 max_turns: 60
 # Review rounds per task. A fix + re-review only follows a review with blocking or should_fix findings;
@@ -39,6 +41,11 @@ pause_tasks_at: 0.85
 # Compact a chat before its next turn once its context passes this many tokens (0: never). Every
 # model call reads the whole context again, so a long chat costs more on every turn.
 compact_chats_above: 100000
+# Task diffs of at most this many lines (3 files at most) get the light reviewer; docs-only
+# diffs get no review. 0: every task gets a full review.
+light_review_max_lines: 40
+# Task agents' Bash output is cut in the middle past this many characters (re-read every turn).
+bash_output_limit: 15000
 # Check task PRs on GitHub this often: a merged PR retires its task, and CI results and review
 # comments show up on the task, ready to hand back to it. 0 turns it off. Needs gh.
 pr_sync_minutes: 5

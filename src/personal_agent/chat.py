@@ -63,6 +63,7 @@ START_TASK_SCHEMA = {
         "title": {"type": "string"},
         "spec": {"type": "string"},
         "attempts": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+        "important": {"type": "boolean", "default": False},
     },
     "required": ["repo", "title", "spec"],
 }
@@ -471,7 +472,9 @@ class ChatManager:
             "worktree, then the reviewer checks it and the implementer fixes blocking findings. Returns "
             "immediately; the task runs in the background and the user reviews the diff in the IDE. "
             "`repo` is the project's name (its folder name). `attempts` (1-3, default 1) runs that many "
-            "independent attempts; a judge then keeps the best one.",
+            "independent attempts; a judge then keeps the best one. `important: true` runs the implementer on the "
+            "strongest model, which uses several times more of the plan: only for work that is hard or high-stakes "
+            "(security, data migrations, tricky concurrency, core architecture) or that the user calls important.",
             START_TASK_SCHEMA,
         )
         async def start_task(args: dict[str, Any]) -> dict[str, Any]:
@@ -482,7 +485,8 @@ class ChatManager:
                 return {"content": [{"type": "text", "text": f"Unknown repo '{args['repo']}'. Projects: {names}"}],
                         "is_error": True}
             tasks = await self.tasks.create_attempts(
-                args["repo"], args["title"], args["spec"], conv_id, int(args.get("attempts") or 1)
+                args["repo"], args["title"], args["spec"], conv_id, int(args.get("attempts") or 1),
+                important=bool(args.get("important")),
             )
             for task in tasks:
                 await self._emit(conv_id, {"type": "task_link", "task_id": task["id"], "title": task["title"]})

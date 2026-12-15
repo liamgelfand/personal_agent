@@ -13,9 +13,46 @@ from .bootstrap import dependency_link_hook, environment_section, unlink_note
 from .bus import Bus
 from .config import Config
 from .guards import ApprovalPolicy, guard_hook
-from .runner import run_agent
+from .runner import UsageLimitReached, run_agent
 from .store import Store
 from .workspace import Workspace
+
+DOC_SUFFIXES = {".md", ".mdx", ".txt", ".rst"}
+LIGHT_REVIEW_MAX_FILES = 3
+UNTRACKED_COUNT_BYTES = 200_000  # a bigger new file counts as large without being read
+
+
+async def diff_size(root: Path, base: str) -> tuple[list[str], int]:
+    """The paths changed since `base` (commits and working tree, new files included) and how many
+    lines were added or removed. A binary or very large file counts as large."""
+    paths: list[str] = []
+    lines = 0
+    for row in (await gitops.git(root, "diff", "--numstat", "--no-renames", base)).splitlines():
+        added, removed, path = row.split("\t", 2)
+        paths.append(path)
+        lines += 10**6 if added == "-" else int(added) + int(removed)
+    for f in (await gitops.status(root))["files"]:
+        if f["untracked"]:
+            paths.append(f["path"])
+            file = root / f["path"]
+            try:
+                lines += (file.read_bytes().count(b"\n") + 1 if file.stat().st_size <= UNTRACKED_COUNT_BYTES
+                          else 10**6)
+            except OSError:
+                lines += 10**6
+    return paths, lines
+
+
+def review_tier(paths: list[str], lines: int, max_lines: int) -> str:
+    """How much review a task diff gets: "skip" (docs only), "light" (small) or "full"."""
+    if not max_lines or not paths:
+        return "full"
+    if all(Path(p).suffix.lower() in DOC_SUFFIXES for p in paths):
+        return "skip"
+    if lines <= max_lines and len(paths) <= LIGHT_REVIEW_MAX_FILES:
+        return "light"
+    return "full"
+
 
 REVIEW_SCHEMA = {
     "type": "object",
@@ -75,8 +112,12 @@ async def has_changes(root: Path, base_sha: str | None) -> bool:
 
 async def review_workspace(
     ws: Workspace, config: Config, store: Store, bus: Bus, stats: dict[str, Any] | None = None,
+    tiered: bool = False,
 ) -> dict[str, Any]:
-    """Review the workspace's changes; `stats`, if given, receives the run's turns and cost."""
+    """Review the workspace's changes; `stats`, if given, receives the run's turns and cost.
+
+    `tiered` (task pipelines): a docs-only diff is approved without a review and a small one is
+    reviewed by models.light_reviewer (see review_tier)."""
     task = store.task(ws.task_id) if ws.task_id else None
     if not await has_changes(ws.path, task["base_sha"] if task else None):
         review = {"verdict": "approve", "summary": "No changes to review.", "findings": []}
@@ -84,8 +125,18 @@ async def review_workspace(
         return review
 
     scope = {"workspace": ws.key}
+    model = config.models.reviewer
+    if tiered and task:
+        paths, lines = await diff_size(ws.path, task["base_sha"])
+        tier = review_tier(paths, lines, config.light_review_max_lines)
+        if tier == "skip":
+            review = {"verdict": "approve", "summary": "Docs-only change: review skipped.", "findings": []}
+            store.save_review(ws.key, review)
+            return review
+        if tier == "light":
+            model = config.models.light_reviewer
 
-    reviewer = load_agent("reviewer", config.models.reviewer)
+    reviewer = load_agent("reviewer", model)
     system_prompt, prompt = reviewer.prompt, REVIEW_PROMPT
     policy = ApprovalPolicy(config.auto_approve, store.approval_rules, config.unrestricted)
     hooks = [guard_hook([ws.as_root()], ws.path, bus.approver(scope), policy)]
@@ -101,13 +152,14 @@ async def review_workspace(
     options = ClaudeAgentOptions(
         cwd=ws.path,
         system_prompt=system_prompt,
-        model=config.models.reviewer,
+        model=model,
         tools=READ_TOOLS,
         allowed_tools=READ_TOOLS,
         hooks={"PreToolUse": hooks},
         setting_sources=config.agents.setting_sources,
         output_format={"type": "json_schema", "schema": REVIEW_SCHEMA},
         max_turns=40,
+        env={"BASH_MAX_OUTPUT_LENGTH": str(config.bash_output_limit)},
     )
     await bus.publish({"type": "review_started", **scope})
     review: dict[str, Any] | None = None
@@ -115,6 +167,8 @@ async def review_workspace(
         if event["type"] == "tool":
             await bus.publish({"type": "review_progress", "name": event["name"], "summary": event["summary"], **scope})
         elif event["type"] == "result":
+            if event.get("limit"):  # not a verdict on the code: don't store or act on it
+                raise UsageLimitReached(event["limit"])
             if stats is not None:
                 stats.update(turns=event["num_turns"], cost_usd=event["cost_usd"])
             review = event["structured_output"]

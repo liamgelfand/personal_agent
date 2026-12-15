@@ -31,7 +31,7 @@ def pipeline(tmp_path, monkeypatch):
         yield {"type": "text", "agent": "main", "text": "done"}
         yield {"type": "result", "is_error": False, "errors": None, "session_id": f"session-{ref}"}
 
-    async def approve(ws, config, store, bus, stats=None):
+    async def approve(ws, config, store, bus, stats=None, tiered=False):
         return {"verdict": "approve", "summary": "ok", "findings": []}
 
     monkeypatch.setattr(tasks_mod, "run_agent", fake_run_agent)

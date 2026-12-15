@@ -29,7 +29,7 @@ def attempts(tmp_path, monkeypatch):
         yield {"type": "text", "agent": "main", "text": "done"}
         yield {"type": "result", "is_error": False, "errors": None, "session_id": f"s-{ref}"}
 
-    async def approve(ws, config, store, bus, stats=None):
+    async def approve(ws, config, store, bus, stats=None, tiered=False):
         review = {"verdict": "approve", "summary": "ok", "findings": []}
         store.save_review(ws.key, review)
         return review
