@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, ChevronDown, ChevronRight, CircleAlert, FileText, Pencil, Play, Square, TriangleAlert, Undo2 } from 'lucide-react'
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, CircleAlert, Clock, FileText, Pencil, Play, Square, TriangleAlert, Undo2 } from 'lucide-react'
 import { useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -275,6 +275,7 @@ export function EventView({ event, edit }: { event: AgentEvent; edit?: { convId:
         </div>
       )
     case 'result':
+      if (event.limit) return null // the 'limit' notice before it says all there is
       return (
         <div className={`meta-line ${event.is_error ? 'error' : ''}`}>
           {event.is_error ? 'Ended with an error' : 'Completed'} · {event.num_turns} turns
@@ -291,6 +292,13 @@ export function EventView({ event, edit }: { event: AgentEvent; edit?: { convId:
       return (
         <div className="meta-line error">
           <CircleAlert size={12} style={{ verticalAlign: -2, marginRight: 6 }} />
+          {event.message}
+        </div>
+      )
+    case 'limit':
+      return (
+        <div className="meta-line warning">
+          <Clock size={12} style={{ verticalAlign: -2, marginRight: 6 }} />
           {event.message}
         </div>
       )

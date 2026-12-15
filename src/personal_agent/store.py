@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     group_id TEXT,             -- best-of-N: the attempts at one task share this
     attempt INTEGER,           -- best-of-N: which attempt (1, 2, 3)
     chosen INTEGER,            -- best-of-N: 1 for the attempt the judge kept, 0 for the others
+    model TEXT,                -- the implementer's model when not models.implementer (important tasks)
     error TEXT,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
@@ -312,6 +313,7 @@ class Store:
             ("group_id", "TEXT"),
             ("attempt", "INTEGER"),
             ("chosen", "INTEGER"),
+            ("model", "TEXT"),
         ):
             if name not in task_columns:
                 with self.db:

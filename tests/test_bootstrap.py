@@ -207,7 +207,7 @@ def _manager(tmp_path, monkeypatch, reviews: list[dict], **config):
         yield {"type": "session", "session_id": "s"}
         yield {"type": "result", "is_error": False, "errors": None, "session_id": "s", "num_turns": 7, "cost_usd": 0.5}
 
-    async def fake_review(ws, config, store, bus, stats=None):
+    async def fake_review(ws, config, store, bus, stats=None, tiered=False):
         review = reviews[min(calls["review"], len(reviews) - 1)]
         calls["review"] += 1
         stats.update(turns=3, cost_usd=0.25)

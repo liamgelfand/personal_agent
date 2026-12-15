@@ -27,7 +27,7 @@ from .bus import Bus
 from .config import DISCARDED_DIR, WORKTREES_DIR, Access, Config
 from .guards import ApprovalPolicy, guard_hook
 from .review import has_open_findings, review_workspace
-from .runner import run_agent
+from .runner import UsageLimitReached, run_agent
 from .store import Store
 from .workspace import get_workspace
 
@@ -196,22 +196,24 @@ class TaskManager:
 
     async def create_attempts(
         self, repo_name: str, title: str, spec: str, conversation_id: str | None, attempts: int,
+        important: bool = False,
     ) -> list[dict[str, Any]]:
         """Best-of-N: `attempts` independent tasks for the same spec. Once all have finished, a judge
         picks one to keep and only that one gets a PR. One attempt is just a task."""
         if not 1 <= attempts <= MAX_ATTEMPTS:
             raise ValueError(f"attempts must be between 1 and {MAX_ATTEMPTS}")
         if attempts == 1:
-            return [await self.create(repo_name, title, spec, conversation_id)]
+            return [await self.create(repo_name, title, spec, conversation_id, important=important)]
         group_id = uuid.uuid4().hex[:8]
         return [
-            await self.create(repo_name, title, spec, conversation_id, group_id=group_id, attempt=n)
+            await self.create(repo_name, title, spec, conversation_id, group_id=group_id, attempt=n,
+                              important=important)
             for n in range(1, attempts + 1)
         ]
 
     async def create(
         self, repo_name: str, title: str, spec: str, conversation_id: str | None,
-        group_id: str | None = None, attempt: int | None = None,
+        group_id: str | None = None, attempt: int | None = None, important: bool = False,
     ) -> dict[str, Any]:
         repo = self.config.repo(repo_name)
         if repo.access is not Access.WRITE:
@@ -227,7 +229,7 @@ class TaskManager:
             task = self.store.create_task(
                 id=task_id, conversation_id=conversation_id, repo=repo.name, title=title, spec=spec,
                 branch=branch, base_sha=await gitops.head_sha(worktree), worktree=str(worktree),
-                group_id=group_id, attempt=attempt,
+                group_id=group_id, attempt=attempt, model=self.config.models.important if important else None,
             )
         except BaseException:
             await gitops.remove_worktree(repo.path, worktree, branch)  # without a task row nothing else would
@@ -459,12 +461,14 @@ class TaskManager:
         return "\n\n".join(parts)
 
     def _implementer_options(self, ws, session_id: str | None) -> ClaudeAgentOptions:
-        implementer = load_agent("implementer", self.config.models.implementer)
+        task = self.store.task(ws.task_id)
+        model = (task and task["model"]) or self.config.models.implementer
+        implementer = load_agent("implementer", model)
         prompt = implementer.prompt + "\n\n" + bootstrap.environment_section(ws.repo, ws.path, "implementer")
         return ClaudeAgentOptions(
             cwd=ws.path,
             system_prompt={"type": "preset", "preset": "claude_code", "append": prompt},
-            model=self.config.models.implementer,
+            model=model,
             allowed_tools=IMPLEMENTER_TOOLS,
             disallowed_tools=["PowerShell", "Agent", "Task", "WebSearch", "WebFetch"],
             hooks={"PreToolUse": [
@@ -478,6 +482,7 @@ class TaskManager:
             setting_sources=self.config.agents.setting_sources,
             settings=NO_ATTRIBUTION,
             max_turns=self.config.max_turns,
+            env={"BASH_MAX_OUTPUT_LENGTH": str(self.config.bash_output_limit)},
             resume=session_id,
         )
 
@@ -499,12 +504,14 @@ class TaskManager:
                     await self._emit(ws.task_id, {**event, "agent": "implementer"})
                 elif event["type"] == "result":
                     self.store.update_task(ws.task_id, session_id=event["session_id"])
+                    if event.get("limit"):
+                        raise UsageLimitReached(event["limit"])
                     if event["is_error"]:
                         raise RuntimeError("; ".join(event["errors"] or ["implementer failed"]))
                     return {"turns": event.get("num_turns"), "cost_usd": event.get("cost_usd")}
             raise RuntimeError("the implementer ended without a result")
         except Exception as exc:
-            if session_id and not worked:
+            if session_id and not worked and not isinstance(exc, UsageLimitReached):
                 raise ResumeFailed(str(exc)) from exc
             raise
 
@@ -654,7 +661,7 @@ class TaskManager:
                     note = {"type": "text", "agent": "pipeline", "text": f"Review round {round_no + 1}"}
                     await self._emit(task_id, note)
                     started, stats = time.time(), {}
-                    review = await review_workspace(ws, self.config, self.store, self.bus, stats=stats)
+                    review = await review_workspace(ws, self.config, self.store, self.bus, stats=stats, tiered=True)
                     if self.shutting_down:  # an interrupted review is no verdict; rerun it on the next start
                         return
                     await self._emit(task_id, {"type": "review", "agent": "reviewer", "review": review})
@@ -707,7 +714,10 @@ class TaskManager:
         except Exception as exc:
             if self.shutting_down and task_id not in self.stopping:
                 return  # the agent died with the server; leave the task to resume
-            await self._emit(task_id, {"type": "error", "message": f"{type(exc).__name__}: {exc}"})
+            if isinstance(exc, UsageLimitReached):
+                await self._emit(task_id, {"type": "limit", "message": str(exc)})
+            else:
+                await self._emit(task_id, {"type": "error", "message": f"{type(exc).__name__}: {exc}"})
             await self.announce(await self._publish_task(task_id, status="failed", error=str(exc)), "failed")
         finally:
             if has_slot:

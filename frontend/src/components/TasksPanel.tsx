@@ -37,7 +37,7 @@ function TaskNotices() {
           <div className="notice-head">
             <span className="status">
               <span className={`dot ${t.status === 'ready' ? 'ok' : 'danger'}`} />
-              {t.status === 'ready' ? 'Ready for review' : 'Failed'}
+              {t.status === 'ready' ? 'Ready for review' : isLimitError(t.error) ? 'Stopped at usage limit' : 'Failed'}
             </span>
             <span className="faint small ellipsis">{t.repo}</span>
             <button className="icon-btn notice-close" onClick={() => dismissTask(t.id)} aria-label="Dismiss" title="Dismiss">
@@ -45,7 +45,7 @@ function TaskNotices() {
             </button>
           </div>
           <div className="task-title">{t.title}</div>
-          {t.status === 'failed' && t.error && <div className="error-text small">{t.error}</div>}
+          {t.status === 'failed' && t.error && <TaskError error={t.error} />}
           {t.status === 'ready' && t.finish_error && <div className="warn-text small">{t.finish_error}</div>}
           <div className="task-actions">
             {t.pr_url && (
@@ -296,7 +296,7 @@ export function TasksPanel({ repo }: { repo: string }) {
               <span className="ellipsis mono" title={t.branch}>{t.branch}</span>
             </div>
             <AttemptBadge task={t} />
-            {t.error && <div className="error-text small">{t.error}</div>}
+            {t.error && <TaskError error={t.error} />}
             {active && <TaskActivity task={t} />}
             {t.timing && <div className="faint small" title="Time per phase">{t.timing}</div>}
             <TaskUsageLine taskId={t.id} />
@@ -357,4 +357,13 @@ export function TasksPanel({ repo }: { repo: string }) {
       })}
     </div>
   )
+}
+
+// The runner's wording for a run the plan's usage limit refused (runner.limit_notice).
+function isLimitError(error: string | null): boolean {
+  return !!error?.startsWith('Usage limit reached')
+}
+
+function TaskError({ error }: { error: string }) {
+  return <div className={`${isLimitError(error) ? 'warn-text' : 'error-text'} small`}>{error}</div>
 }

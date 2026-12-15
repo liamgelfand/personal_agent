@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -12,7 +13,6 @@ from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     RateLimitEvent,
-    ResultError,
     ResultMessage,
     StreamEvent,
     TextBlock,
@@ -25,6 +25,23 @@ from .bus import Bus
 from .store import Store
 
 _pending: set[asyncio.Future[Any]] = set()  # usage notices on their way out (kept from garbage collection)
+# Claude Code's reply when the plan's usage limit is hit, e.g. "You've hit your session limit · resets 2pm (...)".
+LIMIT_TEXT = re.compile(r"\bhit your (?:\w+ )*limit\b", re.IGNORECASE)
+
+
+class UsageLimitReached(RuntimeError):
+    """A run ended because the plan's usage limit was reached; the message is Claude Code's own notice."""
+
+
+def limit_notice(text: str) -> str | None:
+    """Claude Code's usage-limit notice, tidied for display, if `text` is one."""
+    text = text.strip()
+    if len(text) > 200 or not LIMIT_TEXT.search(text):
+        return None
+    when = text.split("·", 1)[1].strip().rstrip(".") if "·" in text else ""
+    return f"Usage limit reached. {when[:1].upper()}{when[1:]}." if when else "Usage limit reached."
+
+
 SUMMARY_KEYS = ("command", "file_path", "path", "pattern", "query", "url", "description", "title")
 
 
@@ -46,7 +63,8 @@ async def _messages(
     """SDK messages, ending quietly after an error result.
 
     When Claude Code ends with an error result (turn limit, usage limit, API error) the SDK yields
-    the ResultMessage and then raises ResultError. The result already carries the details.
+    the ResultMessage and then raises (ResultError, or ProcessError as the CLI exits 1). The result
+    already carries the details, so whatever is raised after it is dropped.
     """
     got_error_result = False
     try:
@@ -56,7 +74,7 @@ async def _messages(
             if isinstance(message, ResultMessage) and message.is_error:
                 got_error_result = True
             yield message
-    except ResultError:
+    except Exception:
         if not got_error_result:
             raise
 
@@ -169,6 +187,7 @@ async def run_agent(
     tokens: dict[str, int] | None = None
     model: str | None = None
     limit_5h: float | None = None
+    limit: str | None = None  # the usage-limit notice, when the run was refused for that
     try:
         async for message in _messages(prompt, options, prompt_uuid, images):
             if (
@@ -197,7 +216,11 @@ async def run_agent(
                                            "model": message.model, **live.snapshot()})
                 for block in message.content:
                     if isinstance(block, TextBlock) and block.text.strip():
-                        yield {"type": "text", "agent": agent, "text": block.text}
+                        if message.model == "<synthetic>" and (notice := limit_notice(block.text)):
+                            limit = notice
+                            yield {"type": "limit", "message": notice}
+                        else:
+                            yield {"type": "text", "agent": agent, "text": block.text}
                     elif isinstance(block, ToolUseBlock):
                         yield {
                             "type": "tool",
@@ -234,6 +257,7 @@ async def run_agent(
                     "model": model,
                     "duration_ms": message.duration_ms,
                     "errors": message.errors,
+                    "limit": limit if message.is_error else None,
                     "session_id": message.session_id,
                     "structured_output": message.structured_output,
                     "result": message.result,

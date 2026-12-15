@@ -72,6 +72,7 @@ export type AgentEvent =
   | { type: 'tool'; agent: string; name: string; summary: string; subagent: string | null }
   | {
       type: 'result'; is_error: boolean; num_turns: number; cost_usd: number | null; errors: string[] | null
+      limit?: string | null // set when the usage limit refused the run (a 'limit' event says so already)
       tokens?: TokenCounts | null; model?: string | null; duration_ms?: number | null
       context_tokens?: number | null; context_window?: number | null // how full the context window got
     }
@@ -80,6 +81,7 @@ export type AgentEvent =
   | { type: 'review'; agent: string; review: Review }
   | { type: 'error'; message: string }
   | { type: 'warning'; message: string }
+  | { type: 'limit'; message: string } // the plan's usage limit stopped the run
   | { type: 'stopped' }
   | { type: 'resumed'; text: string }
   | { type: 'phase'; text: string; phase: string; seconds: number }

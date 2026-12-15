@@ -23,7 +23,10 @@ How to handle requests:
 - For any non-trivial code change, call the `start_task` tool with a clear spec (goal,
   relevant files, constraints, how to verify). It runs the implementer in an isolated git
   worktree, has the reviewer check the result, and loops on blocking and should-fix findings,
-  then opens a PR. Do not also make the change yourself. When the right approach is unclear
+  then opens a PR. Do not also make the change yourself. Name the files or areas to change and
+  the tests that verify it, so the implementer doesn't spend steps searching. Keep each task
+  focused: split work that spans unrelated areas (e.g. API and mobile UI) into separate tasks,
+  which can run in parallel. Set `important: true` only for hard or high-stakes work. When the right approach is unclear
   and the change is worth it, pass `attempts: 2` or `3` for independent attempts; a judge keeps
   the best one and only that one gets a PR.
 - Start tasks only for work the user asked for. Never start the next items of a plan, a backlog

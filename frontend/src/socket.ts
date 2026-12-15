@@ -10,7 +10,7 @@ let socket: WebSocket | null = null
 let retry = 0
 
 const PERSISTED = new Set([
-  'user', 'text', 'tool', 'result', 'task_link', 'review', 'error', 'warning', 'stopped', 'resumed', 'checkpoint',
+  'user', 'text', 'tool', 'result', 'task_link', 'review', 'error', 'warning', 'limit', 'stopped', 'resumed', 'checkpoint',
   'finished', 'compacted',
 ])
 

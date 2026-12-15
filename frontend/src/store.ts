@@ -24,6 +24,7 @@ const CHAT_TABS_KEY = 'chatTabs'
 const DISMISSED_TASKS_KEY = 'dismissedTasks'
 const TERMINAL_KEY = 'terminalDock'
 const DIFF_COMMENTS_KEY = 'diffComments'
+const WORKSPACE_KEY = 'workspace'
 export const MAX_TERMINALS = 8 // the server's limit too (terminal.py)
 
 function loadChatTabs(): { ids?: unknown; active?: unknown } {
@@ -32,6 +33,20 @@ function loadChatTabs(): { ids?: unknown; active?: unknown } {
   } catch {
     return {}
   }
+}
+
+// The project (and task worktree) selected last time, if it still exists; else the first project.
+function loadWorkspace(repos: { name: string }[], tasks: { id: string; repo: string }[]): WorkspaceRef | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(WORKSPACE_KEY) ?? 'null')
+    if (saved && repos.some((r) => r.name === saved.repo)) {
+      const task = typeof saved.task === 'string' && tasks.some((t) => t.id === saved.task && t.repo === saved.repo) ? saved.task : null
+      return { repo: saved.repo, task }
+    }
+  } catch {
+    // fall through to the default
+  }
+  return repos[0] ? { repo: repos[0].name, task: null } : null
 }
 
 function loadDismissedTasks(): string[] {
@@ -239,7 +254,7 @@ export const useApp = create<State>((set, get) => ({
     set((s) => ({
       repos, conversations, tasks, models, busyConvs, chatTabs,
       convCache: cacheConvs(s.convCache, found),
-      workspace: repos[0] ? { repo: repos[0].name, task: null } : null,
+      workspace: loadWorkspace(repos, tasks),
     }))
     const first = chatTabs.includes(saved.active as string) ? (saved.active as string) : (chatTabs[0] ?? conversations[0]?.id)
     if (first) await get().openConversation(first)
@@ -443,6 +458,9 @@ useApp.subscribe((s, prev) => {
   }
   if (s.chatTabs !== prev.chatTabs || s.activeConv !== prev.activeConv) {
     localStorage.setItem(CHAT_TABS_KEY, JSON.stringify({ ids: s.chatTabs, active: s.activeConv }))
+  }
+  if (s.workspace && s.workspace !== prev.workspace) {
+    localStorage.setItem(WORKSPACE_KEY, JSON.stringify(s.workspace))
   }
   if (s.terminalOpen !== prev.terminalOpen || s.terminalHeight !== prev.terminalHeight) {
     localStorage.setItem(TERMINAL_KEY, JSON.stringify({ open: s.terminalOpen, height: s.terminalHeight }))

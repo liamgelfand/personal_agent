@@ -55,6 +55,10 @@ class Models(BaseModel):
     implementer: str = "opus"
     reviewer: str = "opus"
     researcher: str = "sonnet"
+    # The implementer of a task started as important (start_task's `important`); others use `implementer`.
+    important: str = "opus"
+    # The reviewer of a small task diff (see light_review_max_lines).
+    light_reviewer: str = "haiku"
 
 
 class Remote(BaseModel):
@@ -139,6 +143,12 @@ class Config(BaseModel):
     # Compact a chat before its next turn once its context is past this many tokens: every model
     # call of a turn reads the whole context again, so long chats cost more on every turn. 0: never.
     compact_chats_above: int = Field(100_000, ge=0)
+    # A task diff of at most this many changed lines (in at most 3 files) is reviewed by
+    # models.light_reviewer, and one that only changes docs (.md, .txt, ...) is not reviewed. 0: off.
+    light_review_max_lines: int = Field(40, ge=0)
+    # Task agents' Bash output is cut (in the middle) past this many characters: every later turn of the
+    # task re-reads it. Claude Code's own default is 30000.
+    bash_output_limit: int = Field(15_000, ge=1_000)
     # How often to check task PRs on GitHub (merged? CI? reviews?). 0 turns it off.
     pr_sync_minutes: float = Field(5, ge=0)
     # Update this checkout to the newest main by itself (when it is on main, clean, and idle). See updater.py.
