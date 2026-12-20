@@ -216,6 +216,18 @@ async def test_new_tasks_wait_while_the_five_hour_limit_is_nearly_used(tmp_path,
     await asyncio.wait_for(manager._wait_for_slot("t2"), 1)
 
 
+def test_the_chat_hears_when_a_task_is_held_for_the_limit(tmp_path):
+    from personal_agent import tasks as tasks_module
+    from personal_agent.bus import Bus
+
+    bus = Bus()
+    manager = tasks_module.TaskManager(Config(workspace=tmp_path, pause_tasks_at=0.7), Store(tmp_path / "t.db"), bus)
+    assert manager.hold_note() == ""
+    bus.rate_limits = {"five_hour": {"utilization": 0.79, "resetsAt": time.time() + 3600}}
+    note = manager.hold_note()
+    assert "not running yet" in note and "70%" in note and "79%" in note
+
+
 async def test_a_run_publishes_its_usage_as_it_goes(tmp_path, monkeypatch):
     from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock
 

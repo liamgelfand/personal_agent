@@ -558,6 +558,19 @@ class TaskManager:
             return None
         return used, resets_at
 
+    def hold_note(self) -> str:
+        """Why a queued task would not start right now, for the chat agent (empty if it would), so it
+        doesn't tell the user a held task is running."""
+        if pause := self._limit_pause():
+            used, resets_at = pause
+            when = time.strftime("%H:%M", time.localtime(resets_at)) if resets_at else "the limit resets"
+            return (f"It is queued, not running yet: tasks wait while the 5-hour limit is at least "
+                    f"{round(self.config.pause_tasks_at * 100)}% used (now {round(used * 100)}%), so it starts "
+                    f"on its own after {when}.")
+        if self.slots.locked():
+            return "It is queued, not running yet: it starts on its own when a running task finishes."
+        return ""
+
     async def _wait_for_limit(self, task_id: str) -> None:
         """Hold a new task while the 5-hour limit is nearly used, so it doesn't start only to stop at
         the limit midway (and pay again to pick its work back up)."""

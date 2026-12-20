@@ -491,12 +491,14 @@ class ChatManager:
             for task in tasks:
                 await self._emit(conv_id, {"type": "task_link", "task_id": task["id"], "title": task["title"]})
             started = ", ".join(f"{t['id']} on branch {t['branch']}" for t in tasks)
-            return {"content": [{"type": "text", "text": f"Started {started}."}]}
+            return {"content": [{"type": "text", "text": f"Started {started}. {self.tasks.hold_note()}".rstrip()}]}
 
         @tool("list_tasks", "List agent tasks with their status. `repo` limits it to one project; empty lists all.",
               {"repo": str})
         async def list_tasks(args: dict[str, Any]) -> dict[str, Any]:
+            hold = self.tasks.hold_note()
             rows = [f"{t['id']} [{t['status']}] {t['repo']}: {t['title']} ({t['branch']})"
+                    + (f" - {hold}" if hold and t["status"] == "queued" else "")
                     for t in self.store.tasks(args.get("repo") or None)]
             return {"content": [{"type": "text", "text": "\n".join(rows) or "No tasks."}]}
 
@@ -514,7 +516,8 @@ class ChatManager:
             except RuntimeError as exc:
                 return {"content": [{"type": "text", "text": str(exc)}], "is_error": True}
             await self._emit(conv_id, {"type": "task_link", "task_id": task["id"], "title": task["title"]})
-            return {"content": [{"type": "text", "text": f"Task {task['id']} is working on the follow-up."}]}
+            text = f"Task {task['id']} has the follow-up. {self.tasks.hold_note()}".rstrip()
+            return {"content": [{"type": "text", "text": text}]}
 
         return create_sdk_mcp_server("workspace", tools=[start_task, list_tasks, follow_up_task])
 
