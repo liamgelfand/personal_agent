@@ -1241,6 +1241,9 @@ async def test_start_task_takes_the_repo_by_name(chat):
             created.append((repo, attempts))
             return [{"id": f"t{n}", "title": title, "branch": f"agent/x{n}"} for n in range(1, attempts + 1)]
 
+        def hold_note(self):
+            return ""
+
     manager.tasks = Tasks()
     start = next(t for t in _sdk_tools(manager, conv_id) if t.name == "start_task")
     bad = await start.handler({"repo": "nope", "title": "x", "spec": "y"})
