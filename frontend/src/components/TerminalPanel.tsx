@@ -62,23 +62,57 @@ function TerminalView({ term: ref, visible }: { term: TerminalRef; visible: bool
     const fitIfShown = () => el.offsetWidth > 0 && el.offsetHeight > 0 && fit.fit()
     fitIfShown()
 
-    const socket = new WebSocket(socketUrl(ref, term.cols, term.rows))
-    socket.binaryType = 'arraybuffer'
-    let ended = false
-    const send = (data: string | Uint8Array<ArrayBuffer>) => socket.readyState === WebSocket.OPEN && socket.send(data)
+    // The server ends the shell when its socket closes, so a dropped connection (the computer slept,
+    // the server restarted) can't be resumed: start a fresh shell instead, retrying until one opens.
+    let socket: WebSocket | null = null
+    let disposed = false
+    let retry: ReturnType<typeof setTimeout> | undefined
+    let attempts = 0
+    const send = (data: string | Uint8Array<ArrayBuffer>) => socket?.readyState === WebSocket.OPEN && socket.send(data)
     const sendSize = () => send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
-    socket.onopen = sendSize // in case it was fitted again while connecting
-    socket.onmessage = (e) => {
-      if (e.data instanceof ArrayBuffer) {
-        term.write(new Uint8Array(e.data))
-        return
+
+    const connect = () => {
+      if (disposed) return
+      const ws = new WebSocket(socketUrl(ref, term.cols, term.rows))
+      ws.binaryType = 'arraybuffer'
+      socket = ws
+      let ended = false
+      let opened = false
+      ws.onopen = () => {
+        opened = true
+        attempts = 0
+        if (reconnecting) term.reset()
+        reconnecting = false
+        sendSize() // in case it was fitted again while connecting
       }
-      const msg = JSON.parse(e.data)
-      ended = true
-      if (msg.type === 'exit') term.write(`\r\n\x1b[2m[Process exited with code ${msg.code ?? '?'}]\x1b[0m\r\n`)
-      else if (msg.type === 'error') term.write(`\x1b[31m${msg.message}\x1b[0m\r\n`)
+      ws.onmessage = (e) => {
+        if (e.data instanceof ArrayBuffer) {
+          term.write(new Uint8Array(e.data))
+          return
+        }
+        const msg = JSON.parse(e.data)
+        ended = true
+        if (msg.type === 'exit') term.write(`\r\n\x1b[2m[Process exited with code ${msg.code ?? '?'}]\x1b[0m\r\n`)
+        else if (msg.type === 'error') term.write(`\x1b[31m${msg.message}\x1b[0m\r\n`)
+      }
+      ws.onclose = () => {
+        if (ended || disposed) return
+        if (opened) term.write('\r\n\x1b[2m[Disconnected - starting a new shell]\x1b[0m\r\n')
+        reconnecting = true
+        retry = setTimeout(connect, Math.min(500 * 2 ** attempts++, 10_000))
+      }
     }
-    socket.onclose = () => !ended && term.write('\r\n\x1b[2m[Disconnected]\x1b[0m\r\n')
+    let reconnecting = false
+    connect()
+    // Waking from sleep: retry right away rather than waiting out the backoff.
+    const onWake = () => {
+      if (document.visibilityState !== 'visible' || !reconnecting || disposed) return
+      clearTimeout(retry)
+      attempts = 0
+      if (socket?.readyState === WebSocket.CLOSED) connect()
+    }
+    document.addEventListener('visibilitychange', onWake)
+    window.addEventListener('online', onWake)
 
     const encoder = new TextEncoder()
     const subscriptions = [
@@ -98,8 +132,14 @@ function TerminalView({ term: ref, visible }: { term: TerminalRef; visible: bool
       darkQuery.removeEventListener('change', onScheme)
       observer.disconnect()
       subscriptions.forEach((s) => s.dispose())
-      socket.onopen = socket.onmessage = socket.onclose = null
-      socket.close() // the server then ends the shell
+      disposed = true
+      clearTimeout(retry)
+      document.removeEventListener('visibilitychange', onWake)
+      window.removeEventListener('online', onWake)
+      if (socket) {
+        socket.onopen = socket.onmessage = socket.onclose = null
+        socket.close() // the server then ends the shell
+      }
       term.dispose()
     }
     // A terminal's id, repo and task never change, so this runs once per terminal.
@@ -157,7 +197,7 @@ export function TerminalPanel() {
             className={`tab ${t.id === active ? 'active' : ''}`}
             onClick={() => useApp.setState({ activeTerminal: t.id })}
             onMouseDown={(e) => e.button === 1 && (e.preventDefault(), closeTerminal(t.id))}
-            title={t.repo ? `${t.title}${t.task ? ' (task worktree)' : ''}` : 'Workspace folder'}
+            title="Workspace folder"
           >
             <SquareTerminal size={13} />
             <span>{t.title}</span>
