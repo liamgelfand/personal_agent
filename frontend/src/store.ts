@@ -74,12 +74,9 @@ function loadTerminalDock(): { open: boolean; height: number } {
   }
 }
 
-// A shell's folder, decided when it opens: the project (and task worktree) selected in the top bar,
-// or the workspace folder when none is. The server resolves the actual path.
-function terminalTarget(s: State): Omit<TerminalRef, 'id'> {
-  const { repo, task } = s.workspace ?? { repo: null, task: null }
-  const taskTitle = task ? s.tasks.find((t) => t.id === task)?.title : undefined
-  return { repo, task, title: repo ? (task ? `${repo}: ${taskTitle ?? 'task'}` : repo) : 'workspace' }
+// A shell always opens in the workspace folder (config.yaml's workspace), whatever project is selected.
+function terminalTarget(): Omit<TerminalRef, 'id'> {
+  return { repo: null, task: null, title: 'workspace' }
 }
 
 let terminalSeq = 0
@@ -436,7 +433,7 @@ export const useApp = create<State>((set, get) => ({
   newTerminal() {
     const s = get()
     if (s.terminals.length >= MAX_TERMINALS) return
-    const term = { id: `t${Date.now().toString(36)}-${++terminalSeq}`, ...terminalTarget(s) }
+    const term = { id: `t${Date.now().toString(36)}-${++terminalSeq}`, ...terminalTarget() }
     set({ terminals: [...s.terminals, term], activeTerminal: term.id, terminalOpen: true })
   },
 

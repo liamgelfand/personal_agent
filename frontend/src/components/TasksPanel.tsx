@@ -132,8 +132,8 @@ function AttemptBadge({ task }: { task: Task }) {
   return <span className={`tag ${task.chosen === 1 ? 'ok' : ''}`}>Attempt {task.attempt}{verdict}</span>
 }
 
-// config.yaml's scheduled tasks for this repo: when each runs next, and a way to run one now.
-function Schedules({ repo }: { repo: string }) {
+// config.yaml's scheduled tasks, for every repo: when each runs next, and a way to run one now.
+function Schedules() {
   const showError = useApp((s) => s.showError)
   const showInfo = useApp((s) => s.showInfo)
   const [schedules, setSchedules] = useState<ScheduleInfo[]>([])
@@ -142,8 +142,7 @@ function Schedules({ repo }: { repo: string }) {
     api.schedules().then(setSchedules, showError)
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const mine = schedules.filter((s) => s.repo === repo)
-  if (!mine.length) return null
+  if (!schedules.length) return null
 
   async function runNow(name: string) {
     try {
@@ -158,12 +157,12 @@ function Schedules({ repo }: { repo: string }) {
   return (
     <section>
       <h3 className="section-title">Scheduled</h3>
-      {mine.map((s) => (
+      {schedules.map((s) => (
         <div key={s.name} className="change-row" title={`cron: ${s.cron}`}>
           <span className="change-path">
             <span>{s.name}</span>
             <span className="dir">
-              {s.next_run ? `next ${new Date(s.next_run * 1000).toLocaleString()}` : 'not within a month'}
+              {s.repo} · {s.next_run ? `next ${new Date(s.next_run * 1000).toLocaleString()}` : 'not within a month'}
             </span>
           </span>
           <span className="row-actions" onClick={(e) => e.stopPropagation()}>
@@ -175,8 +174,9 @@ function Schedules({ repo }: { repo: string }) {
   )
 }
 
-export function TasksPanel({ repo }: { repo: string }) {
-  const tasks = useApp((s) => s.tasks).filter((t) => t.repo === repo && t.status !== 'discarded')
+// Every repo's tasks in one list: the repo picked in the top bar only decides which files and code are shown.
+export function TasksPanel() {
+  const tasks = useApp((s) => s.tasks).filter((t) => t.status !== 'discarded')
   const workspace = useApp((s) => s.workspace)
   const setWorkspace = useApp((s) => s.setWorkspace)
   const openTab = useApp((s) => s.openTab)
@@ -245,7 +245,7 @@ export function TasksPanel({ repo }: { repo: string }) {
   return (
     <div className="panel-body">
       <TaskNotices />
-      <Schedules repo={repo} />
+      <Schedules />
       {tasks.some((t) => t.pr_state === 'open') && (
         <div className="pad">
           <button
@@ -259,7 +259,7 @@ export function TasksPanel({ repo }: { repo: string }) {
       )}
       {tasks.length === 0 && (
         <p className="pad faint small">
-          No tasks. Describe a change in a chat linked to this repo and the agent starts a task in its own git worktree.
+          No tasks. Describe a change in a chat linked to a repo and the agent starts a task in its own git worktree.
         </p>
       )}
       {tasks.map((t) => {
@@ -292,6 +292,7 @@ export function TasksPanel({ repo }: { repo: string }) {
             )}
             <div className="task-meta">
               <StatusDot status={t.status} />
+              <span className="faint">{t.repo}</span>
               <GitBranch size={12} />
               <span className="ellipsis mono" title={t.branch}>{t.branch}</span>
             </div>

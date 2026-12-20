@@ -79,7 +79,7 @@ function Sidebar({ tabs }: { tabs: SideTab[] }) {
   const workspace = useApp((s) => s.workspace)
   const side = useApp((s) => s.sideTab)
   const activeTasks = useApp(
-    (s) => s.tasks.filter((t) => t.repo === s.workspace?.repo && ACTIVE_STATUSES.has(t.status)).length,
+    (s) => s.tasks.filter((t) => ACTIVE_STATUSES.has(t.status)).length,
   )
   const notices = useTaskNotices().length
   const current = tabs.includes(side) ? side : tabs[0]
@@ -115,7 +115,7 @@ function Sidebar({ tabs }: { tabs: SideTab[] }) {
       ) : current === 'changes' ? (
         <ChangesPanel key={wsId} ws={workspace} />
       ) : (
-        <TasksPanel repo={workspace.repo} />
+        <TasksPanel />
       )}
     </div>
   )
