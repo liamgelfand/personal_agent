@@ -1192,6 +1192,48 @@ def test_workspace_discovers_project_folders(tmp_path):
     assert all(r.access is Access.WRITE for r in config.repos)
 
 
+def test_sync_workspace_adds_and_removes_discovered_only(tmp_path):
+    from personal_agent.config import Config
+
+    (tmp_path / "keep").mkdir()
+    (tmp_path / "gone").mkdir()
+    config = Config(workspace=tmp_path, repos=[Repo(name="keep", path=tmp_path / "keep", github="me/keep")])
+    assert [r.name for r in config.repos] == ["keep", "gone"]
+    assert config.sync_workspace() is False
+    (tmp_path / "new").mkdir()
+    (tmp_path / ".hidden").mkdir()
+    (tmp_path / "gone").rmdir()
+    (tmp_path / "keep").rmdir()  # configured repos are never dropped by a sync
+    assert config.sync_workspace() is True
+    assert [r.name for r in config.repos] == ["keep", "new"]
+
+
+async def test_watcher_registers_new_workspace_folder(tmp_path):
+    from watchfiles import Change
+
+    from personal_agent.bus import Bus
+    from personal_agent.config import Config
+    from personal_agent.watcher import sync_repos
+
+    (tmp_path / "a").mkdir()
+    config = Config(workspace=tmp_path)
+    bus = Bus()
+    published = []
+
+    async def publish(event):
+        published.append(event)
+
+    bus.publish = publish
+    (tmp_path / "b").mkdir()
+    assert await sync_repos(config, bus, {(Change.added, str(tmp_path / "b"))}) is True
+    assert [r.name for r in config.repos] == ["a", "b"]
+    assert published == [{"type": "repos_changed"}]
+    assert await sync_repos(config, bus, {(Change.modified, str(tmp_path / "b" / "f.txt"))}) is False
+    (tmp_path / "b").rmdir()
+    assert await sync_repos(config, bus, {(Change.deleted, str(tmp_path / "b"))}) is True
+    assert [r.name for r in config.repos] == ["a"]
+
+
 def test_workspace_must_exist(tmp_path):
     from pydantic import ValidationError
 

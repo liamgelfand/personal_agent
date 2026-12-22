@@ -1,4 +1,5 @@
 // One WebSocket for all live events (see src/personal_agent/server.py). Reconnects on drop.
+import { api } from './api'
 import { notify } from './notify'
 import { hasUnsavedEdits, useApp } from './store'
 import { refreshUsageSoon, runFinished, runProgress, useUsage } from './usage'
@@ -102,6 +103,9 @@ function handle(e: ServerEvent) {
       set({ fsVersion: { ...s.fsVersion, [key]: (s.fsVersion[key] ?? 0) + 1 } })
       return
     }
+    case 'repos_changed':
+      api.repos().then((repos) => set({ repos })).catch(() => {})
+      return
     case 'hello': {
       // A new boot id after a reconnect means the server restarted, possibly with new code. Reload into
       // it, unless that would throw away unsaved edits: then ask (AdminBar) and carry on with this page.
