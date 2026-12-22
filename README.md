@@ -129,7 +129,8 @@ http://127.0.0.1:5173.
 
 See `config.example.yaml` for every option: the workspace and repos, models per role, billing,
 remote access, and notifications. Set `workspace` to the folder holding your projects: every
-folder in it becomes a project the agents can read and change, with no per-repo access levels.
+folder in it becomes a project the agents can read and change, with no per-repo access levels. The app watches the folder (OS notifications, no polling), so
+folders you add, remove or rename show up without a restart; repos listed in `config.yaml` stay.
 
 ### Agents' settings, MCP servers and schedules
 

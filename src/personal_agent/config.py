@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from .cron import Cron
 
@@ -124,6 +124,11 @@ class Schedule(BaseModel):
         return value
 
 
+def is_project_dir(path: Path) -> bool:
+    """A workspace child that counts as a project: a non-hidden folder."""
+    return path.is_dir() and not path.name.startswith(".")
+
+
 class Config(BaseModel):
     # A folder holding your projects. Every non-hidden folder directly inside it becomes a repo
     # (named after the folder), and chats run there with access to all of them.
@@ -184,6 +189,9 @@ class Config(BaseModel):
     # "api": allow ANTHROPIC_API_KEY to be used, billed to your Claude Platform account.
     billing: Literal["subscription", "api"] = "subscription"
 
+    # Names of repos found in the workspace folder (as opposed to listed in config.yaml).
+    _discovered: set[str] = PrivateAttr(default_factory=set)
+
     @field_validator("workspace")
     @classmethod
     def _resolve_workspace(cls, value: Path | None) -> Path | None:
@@ -197,16 +205,26 @@ class Config(BaseModel):
     @model_validator(mode="after")
     def _discover(self) -> Config:
         """Add every project folder in the workspace that repos doesn't already list."""
+        self.sync_workspace()
+        return self
+
+    def sync_workspace(self) -> bool:
+        """Bring auto-discovered repos in line with the workspace folder: add new project folders and
+        drop ones that vanished. Repos listed in config.yaml are never removed. True if repos changed."""
         if self.workspace is None:
-            return self
+            return False
+        children = {c.resolve() for c in self.workspace.iterdir() if is_project_dir(c)}
+        before = [(r.name, r.path) for r in self.repos]
+        self.repos[:] = [r for r in self.repos if r.name not in self._discovered or r.path in children]
         listed = {r.path for r in self.repos}
         names = {r.name for r in self.repos}
+        self._discovered &= names
         for child in sorted(self.workspace.iterdir(), key=lambda p: p.name.lower()):
-            if child.is_dir() and not child.name.startswith(".") and child.resolve() not in listed:
-                if child.name not in names:
-                    self.repos.append(Repo(name=child.name, path=child))
-                    names.add(child.name)
-        return self
+            if is_project_dir(child) and child.resolve() not in listed and child.name not in names:
+                self.repos.append(Repo(name=child.name, path=child))
+                names.add(child.name)
+                self._discovered.add(child.name)
+        return before != [(r.name, r.path) for r in self.repos]
 
     @model_validator(mode="after")
     def _check_schedules(self) -> Config:

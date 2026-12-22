@@ -26,13 +26,31 @@ class _Filter(DefaultFilter):
         return super().__call__(change, path)
 
 
+async def sync_repos(config: Config, bus: Bus, changes: set[tuple[Change, str]]) -> bool:
+    """Re-scan the workspace when a top-level project folder appeared, vanished or was renamed."""
+    root = config.workspace
+    if root is None:
+        return False
+    touched = any(
+        change in (Change.added, Change.deleted) and Path(raw).parent == root and not Path(raw).name.startswith(".")
+        for change, raw in changes
+    )
+    if not (touched and config.sync_workspace()):
+        return False
+    await bus.publish({"type": "repos_changed"})
+    return True
+
+
 async def watch(config: Config, bus: Bus, admin: Admin) -> None:
     WORKTREES_DIR.mkdir(parents=True, exist_ok=True)
     paths = {r.path for r in config.repos} | {WORKTREES_DIR, PROJECT_ROOT}
+    if config.workspace:
+        paths.add(config.workspace)  # new project folders appear under it without re-subscribing
     # Drop paths nested in another watched path; watching both reports changes twice.
     roots = [p for p in paths if not any(o != p and o in p.parents for o in paths)]
     async for changes in awatch(*roots, watch_filter=_Filter(), debounce=600, step=100):
         changed: set[tuple[str, str | None]] = set()
+        await sync_repos(config, bus, changes)
         for _, raw in changes:
             p = Path(raw)
             if WORKTREES_DIR in p.parents:
