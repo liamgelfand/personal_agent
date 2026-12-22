@@ -228,6 +228,14 @@ export function TasksPanel() {
   // Asked inside the card rather than with confirm(), which the desktop window may not show reliably.
   const [confirming, setConfirming] = useState<string | null>(null)
 
+  // A task whose work has landed (merged here or through its PR) goes in one click; anything still
+  // running or not merged asks first.
+  function requestDiscard(t: Task) {
+    const done = t.status === 'merged' || t.pr_state === 'merged'
+    if (done) discard(t)
+    else setConfirming(confirming === t.id ? null : t.id)
+  }
+
   async function discard(t: Task) {
     setConfirming(null)
     if (workspace?.task === t.id) setWorkspace({ repo: t.repo, task: null })
@@ -269,22 +277,21 @@ export function TasksPanel() {
           <div key={t.id} className={`task-row ${workspace?.task === t.id ? 'current' : ''}`}>
             <div className="task-head">
               <div className="task-title">{t.title}</div>
-              {!active && (
-                <button
-                  className="icon-btn task-delete"
-                  onClick={() => setConfirming(confirming === t.id ? null : t.id)}
-                  disabled={opening[t.id]}
-                  aria-label="Discard task"
-                  title="Discard: delete its worktree and branch (unmerged work is saved as a patch)"
-                >
-                  <X size={13} />
-                </button>
-              )}
+              <button
+                className="icon-btn task-delete"
+                onClick={() => requestDiscard(t)}
+                disabled={opening[t.id]}
+                aria-label="Delete task"
+                title="Delete the task, its worktree and branch (unmerged work is saved as a patch)"
+              >
+                <X size={13} />
+              </button>
             </div>
             {confirming === t.id && (
               <div className="task-confirm small">
                 <span>
-                  Delete its worktree and branch?{merged ? '' : ' Work not merged yet is saved as a patch first.'}
+                  {active ? 'This task is still running. Stop and delete it?' : "This task isn't merged yet. Delete it?"}
+                  {' '}Unmerged work is saved as a patch first.
                 </span>
                 <button className="btn sm danger" onClick={() => discard(t)}>Discard</button>
                 <button className="btn sm" onClick={() => setConfirming(null)}>Cancel</button>
@@ -350,7 +357,7 @@ export function TasksPanel() {
                 </button>
               )}
               {!active && !merged && (
-                <button className="btn sm danger" onClick={() => setConfirming(t.id)} disabled={opening[t.id]}>Discard</button>
+                <button className="btn sm danger" onClick={() => requestDiscard(t)} disabled={opening[t.id]}>Discard</button>
               )}
             </div>
           </div>
