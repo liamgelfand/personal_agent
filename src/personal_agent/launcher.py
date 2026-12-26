@@ -157,7 +157,21 @@ def _tag_window(hwnd: int) -> None:
     store.SetValue(pscon.PKEY_AppUserModel_ID, propsys.PROPVARIANTType(APP_USER_MODEL_ID, pythoncom.VT_LPWSTR))
 
 
+def _enable_per_monitor_dpi() -> None:
+    """Render at the native resolution of whichever monitor the window is on. pywebview only asks for
+    system DPI awareness, which makes Windows stretch (and blur) the window on a monitor whose scaling
+    differs. The first setting in a process wins, so this must run before pywebview starts its GUI."""
+    from ctypes import wintypes
+
+    set_context = ctypes.WinDLL("user32").SetProcessDpiAwarenessContext
+    set_context.argtypes = [wintypes.HANDLE]
+    set_context.restype = wintypes.BOOL
+    set_context(-4)  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2; on failure the window is only blurry
+
+
 def run_window(url: str) -> None:
+    if os.name == "nt":
+        _enable_per_monitor_dpi()
     import webview
 
     if os.name == "nt":
