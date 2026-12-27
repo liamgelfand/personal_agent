@@ -282,6 +282,16 @@ async def test_finish_does_not_open_duplicate_prs(finishing):
     assert not any(c[1] == "create" for c in f.gh_calls)
 
 
+async def test_finish_targets_the_repos_base_branch(finishing):
+    f = finishing
+    f.manager.config.repos[0].base_branch = "dev"
+    wt = await f.add("t1", "agent/t1")
+    (wt / "new.py").write_text("x = 1\n")
+    await f.manager._finish("t1")
+    create = next(c for c in f.gh_calls if c[1] == "create")
+    assert create[create.index("--base") + 1] == "dev"
+
+
 async def test_finish_never_pushes_the_default_branch(finishing):
     f = finishing
     sh(f.repo, "git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release")

@@ -13,6 +13,10 @@ repos:
     # linked into it automatically. `setup` runs extra shell commands in a new worktree (10 min limit
     # each; a failure is logged in the task, not fatal). `verify` lists the commands that run the
     # tests / type checker, given to the implementer and reviewer; left empty, they are detected.
+    # `base_branch` is the branch tasks start from and open PRs into (unset: the repo's default branch).
+    # `auto_merge` overrides auto_merge_tasks (below) for this project.
+    # base_branch: dev
+    # auto_merge: true
     # setup:
     #   - uv sync
     # verify:
@@ -49,6 +53,9 @@ bash_output_limit: 15000
 # Check task PRs on GitHub this often: a merged PR retires its task, and CI results and review
 # comments show up on the task, ready to hand back to it. 0 turns it off. Needs gh.
 pr_sync_minutes: 5
+# Merge the PR of a task a chat started, without asking, once its AI review is clean and CI passes (or the
+# project has no CI). Off by default; to opt in one project, set auto_merge on it under repos instead.
+auto_merge_tasks: false
 # Update this app to the newest main by itself: pull, rebuild what changed, check the UI renders,
 # restart. Only while it is on main with no local changes and no agents working; a version that fails
 # its check is undone.

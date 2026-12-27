@@ -100,6 +100,11 @@ def has_open_findings(review: dict[str, Any]) -> bool:
     return any(f["severity"] in ("blocking", "should_fix") for f in review.get("findings", []))
 
 
+def _failed_review(summary: str) -> dict[str, Any]:
+    """A review that gave no verdict. `failed` keeps its empty findings from passing for a clean review."""
+    return {"verdict": "changes_requested", "summary": summary, "findings": [], "failed": True}
+
+
 async def has_changes(root: Path, base_sha: str | None) -> bool:
     """Uncommitted changes, or (given the commit a task started from) commits made since then.
 
@@ -173,13 +178,9 @@ async def review_workspace(
                 stats.update(turns=event["num_turns"], cost_usd=event["cost_usd"])
             review = event["structured_output"]
             if not isinstance(review, dict):
-                review = {
-                    "verdict": "changes_requested" if event["is_error"] else "approve",
-                    "summary": event["result"] or "Review did not return structured findings.",
-                    "findings": [],
-                }
+                review = _failed_review(event["result"] or "Review did not return structured findings.")
     if review is None:
-        review = {"verdict": "changes_requested", "summary": "Review was interrupted.", "findings": []}
+        review = _failed_review("Review was interrupted.")
     store.save_review(ws.key, review)
     await bus.publish({"type": "review", "review": store.review(ws.key), **scope})
     return review

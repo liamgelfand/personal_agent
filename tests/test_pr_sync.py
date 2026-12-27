@@ -203,6 +203,14 @@ def merging(sync, monkeypatch):
 
     monkeypatch.setattr(github, "merge_pr", merge_pr)
     sync.tasks.watchers.append(watch)
+    sync.sync.config.auto_merge_tasks = True
+    add = sync.add
+
+    async def add_reviewed(task_id, **fields):
+        sync.store.save_review(f"r@{task_id}", {"verdict": "approve", "summary": "", "findings": []})
+        return await add(task_id, **fields)
+
+    sync.add, sync.add_unreviewed = add_reviewed, add
     sync.merged, sync.announced = merged, announced
     return sync
 
@@ -231,6 +239,31 @@ async def test_tasks_not_from_a_chat_or_with_the_setting_off_are_not_merged(merg
     await merging.add("t2", conversation_id="c1", pr_url="https://github.com/octo/demo/pull/8")
     merging.statuses["https://github.com/octo/demo/pull/8"] = passing()
     merging.sync.config.auto_merge_tasks = False
+    await merging.sync.sync_all()
+    assert merging.merged == []
+
+
+async def test_auto_merge_is_opt_in_and_a_repo_overrides_the_default(merging):
+    config = merging.sync.config
+    assert Config(repos=[]).auto_merge_tasks is False
+    config.repos[0].auto_merge = False
+    await merging.add("t1", conversation_id="c1")
+    merging.statuses[PR] = passing()
+    await merging.sync.sync_all()
+    assert merging.merged == []
+    config.auto_merge_tasks, config.repos[0].auto_merge = False, True
+    await merging.sync.sync_all()
+    assert merging.merged == [(PR, "abc")]
+
+
+@pytest.mark.parametrize("review", [
+    None, {"verdict": "changes_requested", "summary": "session limit", "findings": [], "failed": True},
+])
+async def test_a_missing_or_failed_review_is_not_clean(merging, review):
+    await merging.add_unreviewed("t1", conversation_id="c1")
+    if review:
+        merging.store.save_review("r@t1", review)
+    merging.statuses[PR] = passing()
     await merging.sync.sync_all()
     assert merging.merged == []
 

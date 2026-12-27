@@ -117,6 +117,7 @@ async def judge_attempts(
 
 
 def clean_review(store: Store, task: dict[str, Any]) -> bool:
-    """Whether the task's last review left nothing blocking or should-fix (so it may get a PR)."""
+    """Whether the task's last review finished and left nothing blocking or should-fix (so it may get a PR).
+    No review, or one that failed, is not clean."""
     review = store.review(f"{task['repo']}@{task['id']}")
-    return not (review and has_open_findings(review))
+    return bool(review) and not review.get("failed") and not has_open_findings(review)

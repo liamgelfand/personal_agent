@@ -56,6 +56,14 @@ async def test_task_base_falls_back_to_local_default_then_head(repo):
     assert await gitops.task_base(repo) == "HEAD"  # no origin, and no branch named like the default
 
 
+async def test_task_base_uses_the_repos_base_branch_and_never_falls_back_from_it(tmp_path, repo):
+    with_origin(tmp_path, repo)
+    sh(repo, "git", "push", "-q", "origin", "main:dev")
+    assert await gitops.task_base(repo, "dev") == "origin/dev"
+    with pytest.raises(gitops.GitError, match="base_branch 'nope'"):
+        await gitops.task_base(repo, "nope")
+
+
 async def test_task_branch_from_origin_does_not_track_it(tmp_path, repo):
     with_origin(tmp_path, repo)
     wt = tmp_path / "wt"

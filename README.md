@@ -9,7 +9,8 @@ runs on your Claude subscription login (Pro or Max), so it costs nothing beyond 
   (origin's, after a fetch): implementer, then reviewer, then a fix and re-review only while blocking or
   should-fix findings remain (`max_review_rounds`, default 2). The worktree shares the main checkout's
   `node_modules`. A task that passes review is committed, pushed to its own branch and opened as a PR;
-  nothing is ever merged for you.
+  you merge it. Only projects you opt in (`auto_merge`) have clean PRs merged for you once CI passes.
+  `base_branch` sets the branch a project's tasks start from and target (default: the repo's default branch).
 - **Reviewer** checks any uncommitted changes on request and pins its findings to diff lines.
 - **Researcher** answers questions from the web and library docs.
 

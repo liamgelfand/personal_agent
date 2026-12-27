@@ -248,6 +248,44 @@ async def test_nit_only_findings_end_the_review_loop(tmp_path, monkeypatch):
     assert task["status"] == "ready" and task["review_rounds"] == 1
 
 
+async def test_a_failed_review_fails_the_task_instead_of_passing_it(tmp_path, monkeypatch):
+    review = {"verdict": "changes_requested", "summary": "API error", "findings": [], "failed": True}
+    manager, store, calls, run = _manager(tmp_path, monkeypatch, [review])
+    finished = []
+
+    async def finish(task_id):
+        finished.append(task_id)
+        return {}
+
+    monkeypatch.setattr(manager, "_finish", finish)
+    await run()
+    task = store.task("t")
+    assert finished == [] and task["status"] == "failed" and "API error" in task["error"]
+
+
+@pytest.mark.parametrize("events", [
+    [], [{"type": "result", "is_error": True, "result": "API error", "structured_output": None}],
+    [{"type": "result", "is_error": False, "result": "Looks fine", "structured_output": None}],
+])
+async def test_a_review_without_a_verdict_is_marked_failed(tmp_path, monkeypatch, events):
+    from personal_agent import review as review_mod
+    from personal_agent.bus import Bus
+    from personal_agent.workspace import get_workspace
+
+    async def agent(*args):
+        for event in events:
+            yield event
+
+    async def changed(*args):
+        return True
+
+    monkeypatch.setattr(review_mod, "run_agent", agent)
+    monkeypatch.setattr(review_mod, "has_changes", changed)
+    config, store = Config(repos=[Repo(name="r", path=tmp_path)]), Store(tmp_path / "t.db")
+    review = await review_mod.review_workspace(get_workspace(config, store, "r", None), config, store, Bus())
+    assert review["failed"] and review["verdict"] == "changes_requested"
+
+
 async def test_review_loop_respects_max_review_rounds(tmp_path, monkeypatch):
     blocking = {"verdict": "changes_requested", "summary": "bad", "findings": [finding("blocking"), finding("nit")]}
     manager, store, calls, run = _manager(tmp_path, monkeypatch, [blocking])
