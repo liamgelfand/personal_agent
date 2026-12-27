@@ -57,6 +57,14 @@ function TerminalView({ term: ref, visible }: { term: TerminalRef; visible: bool
     const fit = new FitAddon()
     term.loadAddon(fit)
     term.loadAddon(new WebLinksAddon((_e, uri) => openUrl(uri)))
+    // Ctrl+C with text selected copies it, as in Windows Terminal; with nothing selected it still interrupts.
+    // Returning false keeps xterm from sending ^C, so the browser's own copy runs and xterm fills in the selection.
+    term.attachCustomKeyEventHandler((e) => {
+      const copies = e.type === 'keydown' && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'c'
+      if (!copies || !term.hasSelection()) return true
+      setTimeout(() => term.clearSelection()) // after the copy, so the next Ctrl+C interrupts
+      return false
+    })
     term.open(el)
     // Fitting a hidden terminal would shrink it to nothing; it is fitted again when shown.
     const fitIfShown = () => el.offsetWidth > 0 && el.offsetHeight > 0 && fit.fit()
