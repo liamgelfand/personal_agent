@@ -164,10 +164,10 @@ class TaskManager:
 
     def auto_merges(self, task: dict[str, Any]) -> bool:
         """Whether the app merges this task's PR itself once CI passes (see PrSync): a ready task a chat
-        started, with an open PR and a clean final review."""
+        started, with an open PR and a clean final review, unless the user asked to merge it themselves."""
         return (
             self.config.auto_follow_tasks and self.config.merges_automatically(task["repo"])
-            and bool(task.get("conversation_id"))
+            and bool(task.get("conversation_id")) and not task.get("hold_merge")
             and task["status"] == "ready" and task["pr_state"] == "open" and judge.clean_review(self.store, task)
         )
 
@@ -197,25 +197,30 @@ class TaskManager:
 
     async def create_attempts(
         self, repo_name: str, title: str, spec: str, conversation_id: str | None, attempts: int,
-        important: bool = False,
+        important: bool = False, base_branch: str | None = None, hold_merge: bool = False,
     ) -> list[dict[str, Any]]:
         """Best-of-N: `attempts` independent tasks for the same spec. Once all have finished, a judge
-        picks one to keep and only that one gets a PR. One attempt is just a task."""
+        picks one to keep and only that one gets a PR. One attempt is just a task. `base_branch` and
+        `hold_merge`: see create."""
         if not 1 <= attempts <= MAX_ATTEMPTS:
             raise ValueError(f"attempts must be between 1 and {MAX_ATTEMPTS}")
         if attempts == 1:
-            return [await self.create(repo_name, title, spec, conversation_id, important=important)]
+            return [await self.create(repo_name, title, spec, conversation_id, important=important,
+                                      base_branch=base_branch, hold_merge=hold_merge)]
         group_id = uuid.uuid4().hex[:8]
         return [
             await self.create(repo_name, title, spec, conversation_id, group_id=group_id, attempt=n,
-                              important=important)
+                              important=important, base_branch=base_branch, hold_merge=hold_merge)
             for n in range(1, attempts + 1)
         ]
 
     async def create(
         self, repo_name: str, title: str, spec: str, conversation_id: str | None,
         group_id: str | None = None, attempt: int | None = None, important: bool = False,
+        base_branch: str | None = None, hold_merge: bool = False,
     ) -> dict[str, Any]:
+        """Start a task from `base_branch` (default: the repo's own base_branch, else its default branch);
+        its PR targets the same branch. `hold_merge`: never merge its PR automatically."""
         repo = self.config.repo(repo_name)
         if repo.access is not Access.WRITE:
             raise PermissionError(f"repo '{repo_name}' is read-only")
@@ -224,13 +229,16 @@ class TaskManager:
         task_id = uuid.uuid4().hex[:8]
         branch = f"agent/{_slug(title)}-{task_id}"
         worktree = WORKTREES_DIR / repo.name / task_id
-        start = await gitops.task_base(repo.path, repo.base_branch)
+        asked = (base_branch or "").strip().removeprefix("origin/")
+        start = await gitops.task_base(repo.path, asked or repo.base_branch)
+        base = None if start == "HEAD" else start.removeprefix("origin/")
         await gitops.add_worktree(repo.path, worktree, branch, start)
         try:
             task = self.store.create_task(
                 id=task_id, conversation_id=conversation_id, repo=repo.name, title=title, spec=spec,
                 branch=branch, base_sha=await gitops.head_sha(worktree), worktree=str(worktree),
                 group_id=group_id, attempt=attempt, model=self.config.models.important if important else None,
+                base_branch=base, hold_merge=int(hold_merge),
             )
         except BaseException:
             await gitops.remove_worktree(repo.path, worktree, branch)  # without a task row nothing else would
@@ -239,6 +247,16 @@ class TaskManager:
         await self.bus.publish({"type": "task_updated", "task": task})
         self.running[task_id] = asyncio.create_task(self._pipeline(task_id))
         return task
+
+    async def set_hold_merge(self, task_id: str, hold: bool) -> dict[str, Any]:
+        """Keep the task's PR from being merged automatically, or lift that again (the repo's setting then
+        decides)."""
+        task = self.store.task(task_id)
+        if task is None:
+            raise KeyError(task_id)
+        if task["status"] in ("merged", "discarded"):
+            raise RuntimeError(f"the task is already {task['status']}")
+        return await self._publish_task(task_id, hold_merge=int(hold))
 
     def stop(self, task_id: str) -> bool:
         if job := self.running.get(task_id):
@@ -386,7 +404,7 @@ class TaskManager:
             if repo.access is not Access.WRITE:
                 raise RuntimeError(f"repo '{repo.name}' is read-only")
             worktree, branch = Path(task["worktree"]), task["branch"]
-            base = repo.base_branch or await gitops.default_branch(repo.path)
+            base = task["base_branch"] or repo.base_branch or await gitops.default_branch(repo.path)
             if branch in (base, "main", "master"):
                 raise RuntimeError(f"refusing to push the default branch '{branch}'")
             if not await gitops.remote_url(worktree):
@@ -634,7 +652,9 @@ class TaskManager:
             has_slot = True
             spec_prompt = (
                 f"Task: {task['title']}\n\n{task['spec']}\n\n"
-                f"You are in an isolated git worktree on branch {task['branch']}. "
+                f"You are in an isolated git worktree on branch {task['branch']}"
+                + (f", started from {task['base_branch']} (the base branch its PR targets). "
+                   if task["base_branch"] else ". ") +
                 "Do not commit: the user reviews and commits the changes."
             )
             if follow_up:  # stands on its own, for when the earlier session can't be resumed

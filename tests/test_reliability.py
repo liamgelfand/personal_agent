@@ -100,6 +100,29 @@ async def test_create_branches_from_the_default_branch(tmp_path, repo, manager):
     assert any("from origin/main" in e.get("text", "") for e in manager.store.events(task_id=task["id"]))
 
 
+async def test_create_branches_from_the_branch_asked_for(tmp_path, repo, manager):
+    with_origin(tmp_path, repo)
+    shas = {}
+    for name in ("dev", "release"):
+        sh(repo, "git", "checkout", "-q", "-b", name, "main")
+        sh(repo, "git", "commit", "-q", "--allow-empty", "-m", name)
+        sh(repo, "git", "push", "-q", "origin", name)
+        shas[name] = sh(repo, "git", "rev-parse", name).strip()
+    sh(repo, "git", "checkout", "-q", "main")
+    manager.config.repos[0].base_branch = "dev"
+
+    default = await manager.create("r", "Default", "spec", None)
+    assert (default["base_branch"], default["base_sha"], default["hold_merge"]) == ("dev", shas["dev"], 0)
+    for name in ("release", "origin/release"):
+        for task in await manager.create_attempts("r", "Asked", "spec", None, 2, base_branch=name, hold_merge=True):
+            assert (task["base_branch"], task["base_sha"], task["hold_merge"]) == ("release", shas["release"], 1)
+    count = len(manager.store.tasks())
+    for bad in ("nope", "--upload-pack=x"):
+        with pytest.raises(gitops.GitError):
+            await manager.create("r", "Bad", "spec", None, base_branch=bad)
+    assert len(manager.store.tasks()) == count
+
+
 async def test_create_removes_the_worktree_when_the_task_cannot_be_saved(repo, manager, monkeypatch):
     def broken(**fields):
         raise RuntimeError("database is locked")

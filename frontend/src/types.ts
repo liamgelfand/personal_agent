@@ -29,6 +29,8 @@ export type Task = {
   spec: string
   branch: string
   base_sha: string
+  base_branch: string | null // the branch it started from and its PR targets
+  hold_merge: number // 1: its PR is never merged automatically
   worktree: string
   status: TaskStatus
   review_rounds: number

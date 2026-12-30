@@ -292,6 +292,16 @@ async def test_finish_targets_the_repos_base_branch(finishing):
     assert create[create.index("--base") + 1] == "dev"
 
 
+async def test_finish_targets_the_branch_the_task_started_from(finishing):
+    f = finishing
+    f.manager.config.repos[0].base_branch = "dev"
+    wt = await f.add("t1", "agent/t1", base_branch="release")
+    (wt / "new.py").write_text("x = 1\n")
+    await f.manager._finish("t1")
+    create = next(c for c in f.gh_calls if c[1] == "create")
+    assert create[create.index("--base") + 1] == "release"
+
+
 async def test_finish_never_pushes_the_default_branch(finishing):
     f = finishing
     sh(f.repo, "git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/release")
@@ -1286,11 +1296,15 @@ async def test_chats_run_in_the_workspace_with_every_project(chat, tmp_path, rep
 
 async def test_start_task_takes_the_repo_by_name(chat):
     manager, store, agent, conv_id = chat
-    created = []
+    created, asked = [], []
 
     class Tasks:
-        async def create_attempts(self, repo, title, spec, conversation_id, attempts, important=False):
+        async def create_attempts(self, repo, title, spec, conversation_id, attempts, important=False,
+                                  base_branch=None, hold_merge=False):
+            if base_branch == "nope":
+                raise gitops.GitError("base_branch 'nope' does not exist")
             created.append((repo, attempts))
+            asked.append((base_branch, hold_merge))
             return [{"id": f"t{n}", "title": title, "branch": f"agent/x{n}"} for n in range(1, attempts + 1)]
 
         def hold_note(self):
@@ -1306,6 +1320,10 @@ async def test_start_task_takes_the_repo_by_name(chat):
     assert "t1 on branch agent/x1, t2 on branch agent/x2" in several["content"][0]["text"]
     links = [e["task_id"] for e in store.events(conversation_id=conv_id) if e["type"] == "task_link"]
     assert links == ["t1", "t1", "t2"]
+    await start.handler({"repo": "r", "title": "x", "spec": "y", "base_branch": "dev", "hold_merge": True})
+    assert asked == [(None, False), (None, False), ("dev", True)]
+    missing = await start.handler({"repo": "r", "title": "x", "spec": "y", "base_branch": "nope"})
+    assert missing["is_error"] and "does not exist" in missing["content"][0]["text"]
 
 
 def _sdk_tools(manager, conv_id):

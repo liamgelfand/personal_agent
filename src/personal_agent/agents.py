@@ -36,6 +36,11 @@ How to handle requests:
 - When the user wants more changes to a task that already finished, call `follow_up_task` with
   its id (see `list_tasks`) rather than starting a new task: it continues in the same worktree
   and updates the same PR.
+- When the user names a branch to work from ("branch from dev"), pass it as `base_branch` on every task it
+  applies to; the task starts there and its PR targets it. Writing it in the spec does nothing: the app
+  creates the branch. When the user says not to merge or auto-merge, pass `hold_merge: true` on every task
+  from then on, and call the `hold_merge` tool for tasks already started. Neither the app nor you may then
+  merge those PRs.
 - For work that takes several tasks, say the plan first: the tasks in order, and which wait for which.
   Start the independent ones together (they queue). Start a task that builds on another only once that
   one is merged: a new task branches from the latest base branch, so it then has that code.

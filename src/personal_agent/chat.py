@@ -13,7 +13,7 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions, create_sdk_mcp_server, get_session_messages, tool
 
-from . import attachments
+from . import attachments, gitops
 from .agents import (
     CHAT_MODE_PROMPT,
     CONTEXT_SCRATCH,
@@ -33,7 +33,8 @@ from .tasks import ACTIVE, TaskManager
 BASE_TOOLS = [
     "Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "Bash", "WebSearch", "WebFetch", "TodoWrite", "Agent", "Task",
 ]
-TASK_TOOLS = ["mcp__workspace__start_task", "mcp__workspace__list_tasks", "mcp__workspace__follow_up_task"]
+TASK_TOOLS = ["mcp__workspace__start_task", "mcp__workspace__list_tasks", "mcp__workspace__follow_up_task",
+              "mcp__workspace__hold_merge"]
 # Chat mode: read and discuss only. No file changes, no shell, no tasks.
 CHAT_TOOLS = ["Read", "Grep", "Glob", "WebSearch", "WebFetch", "Agent", "Task"]
 CHAT_BLOCKED = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "TodoWrite", *TASK_TOOLS]
@@ -64,8 +65,15 @@ START_TASK_SCHEMA = {
         "spec": {"type": "string"},
         "attempts": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
         "important": {"type": "boolean", "default": False},
+        "base_branch": {"type": "string"},
+        "hold_merge": {"type": "boolean", "default": False},
     },
     "required": ["repo", "title", "spec"],
+}
+HOLD_MERGE_SCHEMA = {
+    "type": "object",
+    "properties": {"task_id": {"type": "string"}, "hold": {"type": "boolean", "default": True}},
+    "required": ["task_id"],
 }
 # Automatic task updates (see ChatManager.on_task_event): what happened, and what the agent should do.
 TASK_EVENTS = {
@@ -78,7 +86,8 @@ Carry on with the plan without waiting for me:
 - Don't merge PRs yourself. Only those listed above as merged automatically merge on their own; any other \
 ready PR waits for me, so give me its link and say it needs my review and merge.
 - Start the next tasks whose prerequisites are now merged. A new task branches from the latest base branch, so it \
-has their code. Start tasks that don't depend on each other together.
+has their code. Pass the same base_branch and hold_merge as before if I asked for them. \
+Start tasks that don't depend on each other together.
 - A failed task, failing CI or a merge conflict: fix it with follow_up_task (for a conflict, ask it to merge \
 the base branch into its branch and resolve it), unless it needs my decision.
 Reply in a few short lines: what merged or finished, what you are starting now, and what is still running. \
@@ -293,7 +302,8 @@ class ChatManager:
             task = self.store.task(task_id)
             lines.append(f"- Task {task_id} \"{task['title']}\" ({task['repo']}) {TASK_EVENTS[event]}.")
             if task.get("pr_url"):
-                lines.append(f"  PR: {task['pr_url']}")
+                into = f" (into {task['base_branch']})" if task["base_branch"] else ""
+                lines.append(f"  PR: {task['pr_url']}{into}")
             if review := self.store.review(f"{task['repo']}@{task_id}"):
                 open_findings = sum(f["severity"] != "nit" for f in review.get("findings", []))
                 lines.append(f"  Final review: {review.get('summary', '')} ({open_findings} open findings)")
@@ -475,7 +485,10 @@ class ChatManager:
             "`repo` is the project's name (its folder name). `attempts` (1-3, default 1) runs that many "
             "independent attempts; a judge then keeps the best one. `important: true` runs the implementer on the "
             "strongest model, which uses several times more of the plan: only for work that is hard or high-stakes "
-            "(security, data migrations, tricky concurrency, core architecture) or that the user calls important.",
+            "(security, data migrations, tricky concurrency, core architecture) or that the user calls important. "
+            "`base_branch` is the branch the task starts from and its PR targets: pass it whenever the user names "
+            "one, and leave it out otherwise (the project's own base branch is used). `hold_merge: true` keeps the "
+            "PR from ever being merged automatically: pass it whenever the user says not to (auto-)merge.",
             START_TASK_SCHEMA,
         )
         async def start_task(args: dict[str, Any]) -> dict[str, Any]:
@@ -485,20 +498,30 @@ class ChatManager:
                 names = ", ".join(r.name for r in self.config.repos)
                 return {"content": [{"type": "text", "text": f"Unknown repo '{args['repo']}'. Projects: {names}"}],
                         "is_error": True}
-            tasks = await self.tasks.create_attempts(
-                args["repo"], args["title"], args["spec"], conv_id, int(args.get("attempts") or 1),
-                important=bool(args.get("important")),
-            )
+            try:
+                tasks = await self.tasks.create_attempts(
+                    args["repo"], args["title"], args["spec"], conv_id, int(args.get("attempts") or 1),
+                    important=bool(args.get("important")), base_branch=args.get("base_branch") or None,
+                    hold_merge=bool(args.get("hold_merge")),
+                )
+            except gitops.GitError as exc:  # e.g. the base branch doesn't exist
+                return {"content": [{"type": "text", "text": f"Could not start the task: {exc}"}], "is_error": True}
             for task in tasks:
                 await self._emit(conv_id, {"type": "task_link", "task_id": task["id"], "title": task["title"]})
             started = ", ".join(f"{t['id']} on branch {t['branch']}" for t in tasks)
+            if base := tasks[0].get("base_branch"):
+                started += f", from {base} (the PR targets it too)"
+            if tasks[0].get("hold_merge"):
+                started += "; its PR will not be merged automatically"
             return {"content": [{"type": "text", "text": f"Started {started}. {self.tasks.hold_note()}".rstrip()}]}
 
         @tool("list_tasks", "List agent tasks with their status. `repo` limits it to one project; empty lists all.",
               {"repo": str})
         async def list_tasks(args: dict[str, Any]) -> dict[str, Any]:
             hold = self.tasks.hold_note()
-            rows = [f"{t['id']} [{t['status']}] {t['repo']}: {t['title']} ({t['branch']})"
+            rows = [f"{t['id']} [{t['status']}] {t['repo']}: {t['title']} ({t['branch']}"
+                    + (f" from {t['base_branch']}" if t["base_branch"] else "") + ")"
+                    + (" [merge on hold]" if t["hold_merge"] else "")
                     + (f" - {hold}" if hold and t["status"] == "queued" else "")
                     for t in self.store.tasks(args.get("repo") or None)]
             return {"content": [{"type": "text", "text": "\n".join(rows) or "No tasks."}]}
@@ -520,7 +543,26 @@ class ChatManager:
             text = f"Task {task['id']} has the follow-up. {self.tasks.hold_note()}".rstrip()
             return {"content": [{"type": "text", "text": text}]}
 
-        return create_sdk_mcp_server("workspace", tools=[start_task, list_tasks, follow_up_task])
+        @tool(
+            "hold_merge",
+            "Keep a task that was already started from having its PR merged automatically: for when the user says not "
+            "to (auto-)merge it. `hold: false` lifts that again, only when the user asks; the project's setting then "
+            "decides.",
+            HOLD_MERGE_SCHEMA,
+        )
+        async def hold_merge(args: dict[str, Any]) -> dict[str, Any]:
+            hold = bool(args.get("hold", True))
+            try:
+                task = await self.tasks.set_hold_merge(args["task_id"], hold)
+            except KeyError:
+                return {"content": [{"type": "text", "text": f"No task {args['task_id']}."}], "is_error": True}
+            except RuntimeError as exc:
+                return {"content": [{"type": "text", "text": str(exc)}], "is_error": True}
+            text = (f"The PR of task {task['id']} will not be merged automatically." if hold
+                    else f"The hold on task {task['id']} is lifted; the project's auto-merge setting applies.")
+            return {"content": [{"type": "text", "text": text}]}
+
+        return create_sdk_mcp_server("workspace", tools=[start_task, list_tasks, follow_up_task, hold_merge])
 
     def _cwd(self) -> Path:
         """Every conversation runs in the workspace folder (or the scratch folder without one)."""

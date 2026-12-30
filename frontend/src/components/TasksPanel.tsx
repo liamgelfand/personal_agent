@@ -302,6 +302,12 @@ export function TasksPanel() {
               <span className="faint">{t.repo}</span>
               <GitBranch size={12} />
               <span className="ellipsis mono" title={t.branch}>{t.branch}</span>
+              {t.base_branch && (
+                <span className="faint" title="The branch this task started from and its PR targets">from {t.base_branch}</span>
+              )}
+              {!!t.hold_merge && !merged && (
+                <span className="faint" title="Its PR is never merged automatically">merge on hold</span>
+              )}
             </div>
             <AttemptBadge task={t} />
             {t.error && <TaskError error={t.error} />}

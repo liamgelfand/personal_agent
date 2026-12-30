@@ -80,7 +80,8 @@ class PrSync:
             await self.tasks.pr_closed(task["id"])
         else:
             await self._record(task, status)
-            if self.tasks.auto_merges(task):
+            # Read again: the user may have put its merge on hold while GitHub was being asked.
+            if self.tasks.auto_merges(self.store.task(task["id"])):
                 await self._auto_merge(task, status)
 
     async def _auto_merge(self, task: dict[str, Any], status: github.PrStatus) -> None:
