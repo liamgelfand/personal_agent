@@ -7,6 +7,7 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 
 from claude_agent_sdk import (
@@ -27,6 +28,9 @@ from .store import Store
 _pending: set[asyncio.Future[Any]] = set()  # usage notices on their way out (kept from garbage collection)
 # Claude Code's reply when the plan's usage limit is hit, e.g. "You've hit your session limit · resets 2pm (...)".
 LIMIT_TEXT = re.compile(r"\bhit your (?:\w+ )*limit\b", re.IGNORECASE)
+# The longest single message accepted from Claude Code. The SDK's default of 1 MB is too small: an image or PDF
+# an agent reads arrives base64-encoded (images twice over), and one oversized message ends the whole run.
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 
 
 class UsageLimitReached(RuntimeError):
@@ -66,6 +70,8 @@ async def _messages(
     the ResultMessage and then raises (ResultError, or ProcessError as the CLI exits 1). The result
     already carries the details, so whatever is raised after it is dropped.
     """
+    if options.max_buffer_size is None:
+        options = replace(options, max_buffer_size=MAX_MESSAGE_BYTES)
     got_error_result = False
     try:
         streamed = prompt_uuid or images
