@@ -75,8 +75,9 @@ TASK_EVENTS = {
 }
 TASK_UPDATE_INSTRUCTIONS = """
 Carry on with the plan without waiting for me:
-- Clean PRs are merged automatically once CI passes. Don't merge them yourself.
-- Start the next tasks whose prerequisites are now merged. A new task branches from the latest main, so it \
+- Don't merge PRs yourself. Only those listed above as merged automatically merge on their own; any other \
+ready PR waits for me, so give me its link and say it needs my review and merge.
+- Start the next tasks whose prerequisites are now merged. A new task branches from the latest base branch, so it \
 has their code. Start tasks that don't depend on each other together.
 - A failed task, failing CI or a merge conflict: fix it with follow_up_task (for a conflict, ask it to merge \
 the base branch into its branch and resolve it), unless it needs my decision.

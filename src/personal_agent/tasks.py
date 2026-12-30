@@ -166,7 +166,8 @@ class TaskManager:
         """Whether the app merges this task's PR itself once CI passes (see PrSync): a ready task a chat
         started, with an open PR and a clean final review."""
         return (
-            self.config.auto_follow_tasks and self.config.auto_merge_tasks and bool(task.get("conversation_id"))
+            self.config.auto_follow_tasks and self.config.merges_automatically(task["repo"])
+            and bool(task.get("conversation_id"))
             and task["status"] == "ready" and task["pr_state"] == "open" and judge.clean_review(self.store, task)
         )
 
@@ -223,7 +224,7 @@ class TaskManager:
         task_id = uuid.uuid4().hex[:8]
         branch = f"agent/{_slug(title)}-{task_id}"
         worktree = WORKTREES_DIR / repo.name / task_id
-        start = await gitops.task_base(repo.path)
+        start = await gitops.task_base(repo.path, repo.base_branch)
         await gitops.add_worktree(repo.path, worktree, branch, start)
         try:
             task = self.store.create_task(
@@ -385,7 +386,7 @@ class TaskManager:
             if repo.access is not Access.WRITE:
                 raise RuntimeError(f"repo '{repo.name}' is read-only")
             worktree, branch = Path(task["worktree"]), task["branch"]
-            base = await gitops.default_branch(repo.path)
+            base = repo.base_branch or await gitops.default_branch(repo.path)
             if branch in (base, "main", "master"):
                 raise RuntimeError(f"refusing to push the default branch '{branch}'")
             if not await gitops.remote_url(worktree):
@@ -679,6 +680,8 @@ class TaskManager:
                         return
                     await self._emit(task_id, {"type": "review", "agent": "reviewer", "review": review})
                     await self._record_phase(task_id, "review", round_no + 1, started, stats)
+                    if review.get("failed"):  # no verdict on the code, so nothing may be pushed on it
+                        raise RuntimeError(f"the review did not finish: {review['summary']}")
                     if not has_open_findings(review):
                         break
                     if round_no == max_rounds - 1:

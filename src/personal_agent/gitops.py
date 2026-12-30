@@ -272,20 +272,23 @@ def compare_url(owner: str, repo: str, base: str, branch: str, title: str) -> st
     )
 
 
-async def task_base(repo: Path) -> str:
+async def task_base(repo: Path, base_branch: str | None = None) -> str:
     """The ref a new task branches from: the branch its PR will target, as fresh as we can get it.
 
     origin's default branch after a fetch, so the PR holds only the task's own commits even when
     another branch is checked out; failing that (no origin, offline), the local default branch;
-    failing that, whatever is checked out.
+    failing that, whatever is checked out. With `base_branch` (the repo's setting), that branch instead,
+    and a GitError if it doesn't exist: falling back could send the work to the wrong branch.
     """
-    base = await default_branch(repo)
+    base = base_branch or await default_branch(repo)
     if await remote_url(repo):
         await git(repo, "fetch", "--quiet", "origin", base, check=False, env=NO_PROMPT, timeout=FETCH_TIMEOUT_S)
         if await _exists(repo, f"refs/remotes/origin/{base}"):
             return f"origin/{base}"
     if await _exists(repo, f"refs/heads/{base}"):
         return base
+    if base_branch:
+        raise GitError(f"base_branch '{base_branch}' does not exist in {repo.name} - check config.yaml")
     return "HEAD"
 
 

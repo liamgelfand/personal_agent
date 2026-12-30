@@ -39,6 +39,10 @@ class Repo(BaseModel):
     setup: list[str] = Field(default_factory=list)
     # Commands that run the tests / type checker, told to the implementer and reviewer. Empty: detected.
     verify: list[str] = Field(default_factory=list)
+    # The branch tasks start from and open their PRs into. Unset: origin's default branch.
+    base_branch: str | None = None
+    # Whether the app merges this repo's clean task PRs itself. Unset: auto_merge_tasks.
+    auto_merge: bool | None = None
 
     @field_validator("path")
     @classmethod
@@ -177,10 +181,10 @@ class Config(BaseModel):
     # The chat that started a task gets an automatic message when the task finishes, fails, or its PR is
     # merged, closed or fails CI, so the agent carries on with the plan by itself.
     auto_follow_tasks: bool = True
-    # With auto_follow_tasks: a task started from a chat has its PR merged by the app (a merge commit) once
-    # its final review is clean and CI passes on the commit that gets merged, so the chat's plan goes on
-    # by itself. Not for tasks started any other way, and the agent itself still asks before any merge.
-    auto_merge_tasks: bool = True
+    # Off unless you opt in, best per repo (auto_merge). With auto_follow_tasks: a task started from a chat has
+    # its PR merged by the app (a merge commit) once its final review is clean and CI passes on the commit that
+    # gets merged, so the chat's plan goes on by itself. Not for tasks started any other way.
+    auto_merge_tasks: bool = False
     auto_approve: bool = False
     # true: no guard at all. Agents never ask and nothing is blocked (force pushes, pushes to main, merging,
     # editing this file, files outside the workspace). Chat mode stays read-only.
@@ -237,6 +241,14 @@ class Config(BaseModel):
                 raise ValueError(f"two schedules are named {schedule.name!r}")
             seen.add(schedule.name)
         return self
+
+    def merges_automatically(self, name: str) -> bool:
+        """Whether the app may merge the repo's clean task PRs: its own auto_merge, else auto_merge_tasks."""
+        try:
+            choice = self.repo(name).auto_merge
+        except KeyError:  # its folder is gone
+            return False
+        return self.auto_merge_tasks if choice is None else choice
 
     def repo(self, name: str) -> Repo:
         for repo in self.repos:
