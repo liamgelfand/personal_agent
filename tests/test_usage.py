@@ -258,6 +258,26 @@ async def test_a_run_publishes_its_usage_as_it_goes(tmp_path, monkeypatch):
     assert events[-1]["type"] == "result"
 
 
+async def test_runs_accept_messages_over_the_sdks_1_mb_default(monkeypatch):
+    from claude_agent_sdk import ClaudeAgentOptions
+
+    from personal_agent import runner
+
+    seen = []
+
+    async def fake_query(prompt, options):
+        seen.append(options)
+        return
+        yield
+
+    monkeypatch.setattr(runner, "query", fake_query)
+    # A PDF or screenshot an agent reads comes back as one message, easily over 1 MB.
+    for options in (ClaudeAgentOptions(model="m"), ClaudeAgentOptions(max_buffer_size=5)):
+        assert [m async for m in runner._messages("go", options)] == []
+    assert seen[0].max_buffer_size == runner.MAX_MESSAGE_BYTES and seen[0].model == "m"
+    assert seen[1].max_buffer_size == 5  # an explicit limit is kept
+
+
 def test_the_last_limits_survive_a_restart_until_their_window_resets(tmp_path):
     store = Store(tmp_path / "t.db")
     later = time.time() + 3600
