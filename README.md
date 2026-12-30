@@ -11,6 +11,7 @@ runs on your Claude subscription login (Pro or Max), so it costs nothing beyond 
   `node_modules`. A task that passes review is committed, pushed to its own branch and opened as a PR;
   you merge it. Only projects you opt in (`auto_merge`) have clean PRs merged for you once CI passes.
   `base_branch` sets the branch a project's tasks start from and target (default: the repo's default branch).
+  Both can be set per request in the chat: "branch from release-2" or "don't auto-merge this".
 - **Reviewer** checks any uncommitted changes on request and pins its findings to diff lines.
 - **Researcher** answers questions from the web and library docs.
 

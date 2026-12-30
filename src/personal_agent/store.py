@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     group_id TEXT,             -- best-of-N: the attempts at one task share this
     attempt INTEGER,           -- best-of-N: which attempt (1, 2, 3)
     chosen INTEGER,            -- best-of-N: 1 for the attempt the judge kept, 0 for the others
+    base_branch TEXT,          -- the branch it started from and its PR targets; NULL: the repo's
+    hold_merge INTEGER NOT NULL DEFAULT 0,  -- 1: the user wants to merge its PR, so never automatically
     model TEXT,                -- the implementer's model when not models.implementer (important tasks)
     error TEXT,
     created_at REAL NOT NULL,
@@ -314,6 +316,8 @@ class Store:
             ("attempt", "INTEGER"),
             ("chosen", "INTEGER"),
             ("model", "TEXT"),
+            ("base_branch", "TEXT"),
+            ("hold_merge", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in task_columns:
                 with self.db:

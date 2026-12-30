@@ -268,6 +268,30 @@ async def test_a_missing_or_failed_review_is_not_clean(merging, review):
     assert merging.merged == []
 
 
+async def test_a_task_on_hold_is_not_merged_until_the_hold_is_lifted(merging):
+    await merging.add("t1", conversation_id="c1", hold_merge=1)
+    merging.statuses[PR] = passing()
+    await merging.sync.sync_all()
+    assert merging.merged == []
+    await merging.tasks.set_hold_merge("t1", False)
+    await merging.sync.sync_all()
+    assert merging.merged == [(PR, "abc")]
+    with pytest.raises(RuntimeError, match="already merged"):
+        await merging.tasks.set_hold_merge("t1", True)
+
+
+async def test_a_hold_set_while_github_is_asked_still_counts(merging, monkeypatch):
+    await merging.add("t1", conversation_id="c1")
+
+    async def status(cwd, url):
+        await merging.tasks.set_hold_merge("t1", True)
+        return passing()
+
+    monkeypatch.setattr(github, "pr_status", status)
+    await merging.sync.sync_all()
+    assert merging.merged == []
+
+
 async def test_open_findings_a_draft_or_requested_changes_keep_it_open(merging):
     await merging.add("t1", conversation_id="c1")
     merging.store.save_review("r@t1", {"verdict": "request_changes", "summary": "",

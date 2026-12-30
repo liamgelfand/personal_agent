@@ -277,9 +277,11 @@ async def task_base(repo: Path, base_branch: str | None = None) -> str:
 
     origin's default branch after a fetch, so the PR holds only the task's own commits even when
     another branch is checked out; failing that (no origin, offline), the local default branch;
-    failing that, whatever is checked out. With `base_branch` (the repo's setting), that branch instead,
-    and a GitError if it doesn't exist: falling back could send the work to the wrong branch.
+    failing that, whatever is checked out. With `base_branch` (asked for, or the repo's setting), that
+    branch instead, and a GitError if it doesn't exist: falling back could send the work to the wrong branch.
     """
+    if base_branch and not _BRANCH_NAME.match(base_branch):
+        raise GitError(f"not a valid branch name: {base_branch!r}")
     base = base_branch or await default_branch(repo)
     if await remote_url(repo):
         await git(repo, "fetch", "--quiet", "origin", base, check=False, env=NO_PROMPT, timeout=FETCH_TIMEOUT_S)
@@ -288,7 +290,7 @@ async def task_base(repo: Path, base_branch: str | None = None) -> str:
     if await _exists(repo, f"refs/heads/{base}"):
         return base
     if base_branch:
-        raise GitError(f"base_branch '{base_branch}' does not exist in {repo.name} - check config.yaml")
+        raise GitError(f"base_branch '{base_branch}' does not exist in {repo.name}; push it or check the name")
     return "HEAD"
 
 
